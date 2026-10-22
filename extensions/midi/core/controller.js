@@ -72,6 +72,7 @@ export class Controller {
   names (map) { if (!this.profile) throw new Error('midi.names: call use(profile) first'); return this.default.names(map) }
   cc (id, a, b, c) { return this.default.cc(id, a, b, c) }
   alias (id, ofId) { return this.default.alias(id, ofId) }
+  link (id, source, opts) { return this.default.link(id, source, opts) }
   note (id, opts) { return this.default.note(id, opts) }
   snapshot () { return this.default.snapshot() }
   restore (snap) { return this.default.restore(snap) }

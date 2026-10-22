@@ -141,6 +141,7 @@ export class MidiState {
     Object.defineProperty(fn, 'caught', { get: () => rec.caught })
     Object.defineProperty(fn, 'phys', { get: () => rec.phys })
     Object.defineProperty(fn, 'aliases', { get: () => rec.aliases.slice() })
+    Object.defineProperty(fn, 'state', { value: this })   // the value model the control lives in (device.link reads it)
     return fn
   }
 

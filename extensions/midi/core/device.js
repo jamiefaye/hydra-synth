@@ -144,6 +144,7 @@ export class Device {
     const hadColour = before ? before.config.colour : undefined
     const fn = st.cc(at.number, opts)
     fn.page = page
+    fn.device = this
     const live = page === this.page
     // a re-registration with the same label (a sketch re-eval, a per-frame call) is not news
     if (opts.label !== undefined && opts.label !== hadLabel) {
@@ -160,6 +161,56 @@ export class Device {
     const { number, channel } = resolveControl(this.profile, id)
     const of = resolveControl(this.profile, ofId)
     return this.state.alias(number, of.number, { channel: channel == null ? of.channel : channel })
+  }
+
+  /**
+   * link(id, source, opts): a control here that is a second home of a control on another device
+   * (or this one): one value on two surfaces, where alias() is one value on two knobs of the same
+   * surface. A turn or a move here sets the source; a move of the source (its own knob, set(), a
+   * restored patch) is written here, where a fader lets go of its soft pickup and catches again.
+   * Range, curve, wrap and steps come from the source unless opts says otherwise; label, colour and
+   * pickup are this device's, and the source's fine push is not copied (this device has its own).
+   * Returns this device's fn with .relink(source) (the same fader for another knob, what a focus
+   * button does: the fader lets go and catches the new value), .unlink() and .source.
+   */
+  link (id, source, opts = {}) {
+    const isControl = (f) => typeof f === 'function' && f.state && Array.isArray(f.aliases) && f.aliases.length
+    if (!isControl(source)) throw new Error('midi.link: the source must be a control from cc()')
+    const COPIED = ['min', 'max', 'curve', 'wrap', 'steps', 'snap']
+    const same = (a, b) => !!a && !!b && a.number === b.number && (a.channel == null || b.channel == null || a.channel === b.channel)
+    let src = source, offSrc = null, offMine = null, busy = false
+    const register = () => {
+      const o = {}
+      for (const k of COPIED) if (src.config[k] !== undefined) o[k] = src.config[k]
+      return this.cc(id, Object.assign(o, defined(opts), { init: src() }))
+    }
+    const mine = register()
+    const mineHome = mine.aliases[0]
+    // the source moved: this control shows it (a soft pickup lets go and waits to be caught again)
+    const follow = (ev) => {
+      if (busy || !ev.registered || (ev.type !== 'cc' && ev.type !== 'set') || ev.caught === false || !same(ev.aliases && ev.aliases[0], src.aliases[0])) return
+      if (mine() === ev.after) return
+      busy = true; try { mine.set(ev.after) } finally { busy = false }
+    }
+    // this control moved: the source takes the value
+    const lead = (ev) => {
+      if (busy || !ev.registered || ev.type !== 'cc' || ev.caught === false || !same(ev.aliases && ev.aliases[0], mineHome)) return
+      busy = true; try { src.set(ev.after) } finally { busy = false }
+    }
+    const attach = () => { offSrc = src.state.onEvent(follow); offMine = mine.state.onEvent(lead) }
+    const detach = () => { if (offSrc) offSrc(); if (offMine) offMine(); offSrc = offMine = null }
+    attach()
+    mine.relink = (next) => {
+      if (!isControl(next)) throw new Error('midi.link: relink wants a control from cc()')
+      detach(); src = next
+      register()                 // same record, the new source's range; cc() re-fits the value
+      busy = true; try { mine.set(src()) } finally { busy = false }   // and the control lets go to catch it
+      attach()
+      return mine
+    }
+    mine.unlink = () => { detach(); return mine }
+    Object.defineProperty(mine, 'source', { get: () => src })
+    return mine
   }
 
   /** note(id, opts); id = number | [group, n] | 'name' (a push, a button, a touch) */

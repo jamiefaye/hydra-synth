@@ -295,6 +295,9 @@ export function mountPanel (element, controller, options = {}) {
         const note = t.push && (state.notes.get(`${t.push.channel == null ? '*' : t.push.channel}:${t.push.note}`) || state.notes.get(`*:${t.push.note}`))
         const held = t.push && state.held.has(`${t.push.channel}:${t.push.note}`)
         c.cell.classList.toggle('mp-on', !!(held || (note && (note.toggled || note.held))))
+        // a button registered with a label (device.note(id, { label })) is named like a knob
+        const bl = (!t.fixed && note && note.config.label) ? String(note.config.label) : (t.fixed ? t.label : '')
+        if (!t.fixed && bl !== c.label) { c.label = bl; c.lab.textContent = (bl || '').padEnd(4) + ' '; const nm = c.tip.querySelector('.mp-tip-name'); if (nm) nm.textContent = bl }
         c.val.textContent = note ? (note.config.toggle ? (note.toggled ? '  on  ' : '  off ') : (held ? ' held ' : '      ')) : fmt(null)
         c.cell.classList.toggle('mp-dark', !note)
         continue

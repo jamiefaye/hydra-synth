@@ -75,14 +75,15 @@
       canvas.width = W; canvas.height = H
 
       const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
-      const { install, ec4 } = await import('../extensions/midi/index.js')
+      const { install, ec4, xl3daw, nano, palette } = await import('../extensions/midi/index.js')
       const { mountPanel } = await import('../extensions/midi/ui/panel.js')
       const hydra = await createHydra({ canvas, width: W, height: H, detectAudio: false, makeGlobal: true, numOutputs: 5, filter: 'linear', float: q.get('float') !== '0', useWGSL: mode === 'gpu' })
       window.__hydra = hydra
       if (hydra._vertexResizeObserver) { hydra._vertexResizeObserver.disconnect(); delete hydra._vertexResizeObserver }   // the window may change; the loops do not
       // frames per second, from the page's own animation frames
       let fps = 0; { let n = 0, t0 = performance.now(); const count = (t) => { n++; if (t - t0 >= 1000) { fps = Math.round(n * 1000 / (t - t0)); n = 0; t0 = t } requestAnimationFrame(count) }; requestAnimationFrame(count) }
-      const midi = await install(hydra, { profile: ec4, sysex: true })   // sysex: click a group on screen and the EC4 goes there (knobs work without it)
+      // the EC4 is the default device; a Launch Control XL 3 (DAW mode) and a nanoKONTROL2 are wired further down when plugged in
+      const midi = await install(hydra, { profile: ec4, devices: [xl3daw, nano], sysex: true })   // sysex: click a group on screen and the EC4 goes there (knobs work without it); the XL3's DAW greeting and the nano's lamp handshake need it too
 
       // ---- controls, as labelled on the device (dev/herder-ec4-labels.json)
       // Groups by what a knob belongs to (camera, switcher, monitor, seed, rig), after Rust's split;
@@ -156,7 +157,9 @@
       }
       // cut: the switcher's foot pedal. While held the seed goes in whole (cuta, cutb) or the program flips to
       // its other end (cutx); on release the knob's value stands again and what was dropped in echoes round.
-      const CUT = { a: midi.note([5, 13]), b: midi.note([5, 14]), x: midi.note([5, 15]) }
+      // a cut is held on any surface that has it: pressed(...) is 1 while any of its buttons is down; the other surfaces .add() theirs
+      const pressed = (...fns) => { const list = fns; const f = () => (list.some(g => g()) ? 1 : 0); f.add = (g) => list.push(g); return f }
+      const CUT = { a: pressed(midi.note([5, 13])), b: pressed(midi.note([5, 14])), x: pressed(midi.note([5, 15])) }
       const R = {   // the rig: glass and cabling, set per piece
         mira: midi.cc([6, 1], { min: 0, max: 1, init: 0.35, steps: 100, fine: 10 }),
         mzma: midi.cc([6, 2], { min: 0.5, max: 2, init: 0.9, curve: 'log', steps: 100, fine: 10 }),
@@ -446,7 +449,7 @@
       const gotoGroup = (g) => {
         if (midi.ec4.select(g)) { ec4Group = g; markGroup() } else say('EC4 not reachable over sysex (allow MIDI sysex for this page, EC4 firmware 2.x)')
       }
-      const panelOpts = { groups: panelGroups, onGroupClick: gotoGroup }
+      const panelOpts = { groups: panelGroups, devices: true, onGroupClick: gotoGroup }   // devices: the XL3 and the nano in their own shape, when plugged in
       let panel = mountPanel(panelHost, midi, panelOpts)
       midi.ec4.onSelect((at) => { ec4Group = at.group; markGroup() })   // the EC4's own GROUP key reports here too
       Promise.resolve(midi.ready).then(() => setTimeout(() => midi.ec4.query(), 300)).catch(() => {})
@@ -493,10 +496,13 @@
       const BUILD = (typeof __HERDER_BUILD__ !== 'undefined') ? `build ${__HERDER_BUILD__}` : 'DEV (live source)'
       const WHERE = `${location.hostname === 'localhost' || location.hostname === '127.0.0.1' ? 'local' : location.hostname}  ${BUILD}`
       let note = '', noteUntil = 0   // a message (saved, opened, ...) leads the header for a few seconds
+      // the surfaces plugged in, by their short names (the default device also holds every port the others left, so it goes by its own match)
+      const SURFACE_NAME = { 'faderfox-ec4': 'EC4', xl3daw: 'XL3', nano: 'nano' }
+      const surfaces = () => [...midi.devices.values()].filter(d => d.inputs.some(n => (d.profile.match instanceof RegExp ? d.profile.match.test(n) : true))).map(d => SURFACE_NAME[d.id] || d.id)
       const refreshHud = () => {
         const running = auto.macros.filter(m => m.running)
         const autoLine = (auto.rec ? `REC ${((performance.now() - auto.rec.t0) / 1000).toFixed(1)} s   ` : '') + (auto.macros.length ? `macros ${running.map(m => m.slot).join(' ') || '-'} of ${auto.macros.length}   ` : '') + (auto.glides.size ? `gliding ${auto.glides.size}   ` : '')
-        head.textContent = (performance.now() < noteUntil ? note + '   |   ' : '') + autoLine + `[${WHERE}]  colour: ${colourPath}${colourPath === 'chain' ? ' (as before)' : ''}${opaqueForced === null ? '' : '  opaque forced ' + (opaqueForced ? 'on' : 'off')}  ${mode} ${W}x${H} ${fps} fps (display ${Math.round(screen.width * dpr)}x${Math.round(screen.height * dpr)} @${dpr}, window ${window.innerWidth}x${window.innerHeight})  view ${view}   keys: 0 grid 1 A 2 B 3 seed 1 4 program 5 seed 2  s next seed 1  e edit  b rebuild  r reset  d dump  w write patch  o open patch  c colour path  g gesture  G stop all  m macros (opt-1..0 run them)  h hide  p panel window   in: ${midi.inputs.filter(n => /faderfox|ec4/i.test(n)).join(', ') || '(no EC4)'}`
+        head.textContent = (performance.now() < noteUntil ? note + '   |   ' : '') + autoLine + `[${WHERE}]  colour: ${colourPath}${colourPath === 'chain' ? ' (as before)' : ''}${opaqueForced === null ? '' : '  opaque forced ' + (opaqueForced ? 'on' : 'off')}  ${mode} ${W}x${H} ${fps} fps (display ${Math.round(screen.width * dpr)}x${Math.round(screen.height * dpr)} @${dpr}, window ${window.innerWidth}x${window.innerHeight})  view ${view}   keys: 0 grid 1 A 2 B 3 seed 1 4 program 5 seed 2  s next seed 1  e edit  b rebuild  r reset  d dump  w write patch  o open patch  c colour path  g gesture  G stop all  m macros (opt-1..0 run them)  h hide  p panel window   surfaces: ${surfaces().join(' ') || '(none)'}`
         if (popupHead) popupHead.textContent = head.textContent
       }
       setInterval(() => {
@@ -757,7 +763,7 @@
         const timer = setInterval(() => { if (macroWin.closed) clearInterval(timer); else draw(false) }, 250)
         if (win) forwardKeys(d)
       }
-      window.addEventListener('pagehide', () => { try { if (macroWin && !macroWin.closed) macroWin.close() } catch (e) {} try { if (popup && !popup.closed) popup.close() } catch (e) {} })
+      window.addEventListener('pagehide', () => { try { if (macroWin && !macroWin.closed) macroWin.close() } catch (e) {} try { if (popup && !popup.closed) popup.close() } catch (e) {} try { midi.close() } catch (e) {} })   // close: the XL3 leaves DAW mode, the nano's lamps go back to its own
       const recPush = midi.note([3, 9], { toggle: true }), clrPush = midi.note([3, 10])
       const macroPush = Array.from({ length: SLOTS }, (_, i) => midi.note([8, i + 1]))
       let lastRecPush = recPush(), lastClr = clrPush(); const lastMacroPush = macroPush.map(f => f())
@@ -766,6 +772,106 @@
         if (clrPush() !== lastClr) { lastClr = clrPush(); if (lastClr) stopAuto() }
         macroPush.forEach((f, i) => { const v = f(); if (v !== lastMacroPush[i]) { lastMacroPush[i] = v; if (v) toggleMacro(i + 1) } })
       }, 30)
+      // ---- other surfaces: a Launch Control XL 3 (DAW mode) and a Korg nanoKONTROL2, beside the EC4 or instead of it.
+      // Their knobs are second homes of the EC4's (midi.link): one value, every display follows, and a fader waits to
+      // be caught (soft pickup) after the value moved elsewhere. Each is wired when it is plugged in; an absent box costs
+      // nothing. Buttons act directly (home, cuts, rec, clr, view, macros), the same actions as the EC4 pushes and the keys.
+      //   XL3: a fixed rider layout, tape on the box. Faders XFAD GNA GNB S1A S2B PERI ATOB BTOA; encoder rows camera A
+      //   (red), camera B (blue), seeds and both (green); upper buttons the switches (orange) and home A / home B; lower
+      //   buttons cuta cutb cutx rec clr view and macros 1, 2. The OLED shows a knob's label and value as it turns.
+      //   nano: the Rust herder's focus model. S1 / S2 pick the camera the eight knobs are (GAIN ZOOM ROT X Y BLUR DLAY
+      //   PRST); M1..M4 pick the monitor faders 1-4 are (HUE SAT BRT CON); faders 5-8 XFAD PERI S1A S2B. S3 S4 home A / B,
+      //   S5..S7 the cuts, M5..M8 macros 1-4, R row the switches; transport: track < > seed, cycle clr, stop reset,
+      //   play view, record rec. Lamps show the focus and the switches (once the LED handshake has taken).
+      const { hue, WHITE } = palette
+      const fmtV = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(3))
+      const lampWas = new Map()
+      const lampTo = (dev, id, level) => { const k = `${dev.id}:${id.join(',')}`; if (lampWas.get(k) === level) return; lampWas.set(k, level); dev.lamp(id, level) }
+      const idle = (dev) => (dev.profile.feedback && dev.profile.feedback.colour ? 0.3 : 0)   // an RGB button rests dim; the nano's lamps are on or off
+      // a button: `down` on press, `up` on release (each wrapped: a button never stops the show); registered as a note so the panel draws it
+      const onPress = (dev, id, down, up, label) => {
+        dev.note(id, { label })   // the label names the button on the panel
+        const at = dev.profile.push(id[0], id[1])
+        midi.onEvent((ev) => {
+          if (ev.device !== dev.id || ev.number !== at.note || (at.channel != null && ev.channel !== at.channel)) return
+          const act = ev.type === 'noteon' ? down : ev.type === 'noteoff' ? up : null
+          if (act) { try { act() } catch (e) { console.warn('[herder] button', id, e) } }
+        })
+      }
+      const button = (dev, id, label, down, { colour, up } = {}) => { if (colour !== undefined) dev.colour(id, colour); onPress(dev, id, down, up, label); lampTo(dev, id, idle(dev)) }
+      const switches = [], macroButtons = [], recButtons = []
+      const switchOn = (dev, id, label, knob, colour) => { button(dev, id, label, () => { knob.set(knob() > 0.5 ? 0 : 1); midi.refresh() }, { colour }); switches.push({ dev, id, knob }) }   // a 0/1 knob on a button: press flips it, the lamp shows it
+      const heldOn = (dev, id, label, cut, colour) => { cut.add(dev.note(id)); button(dev, id, label, () => lampTo(dev, id, 1), { colour, up: () => lampTo(dev, id, idle(dev)) }) }   // a cut: held, lit while held
+      const macroOn = (dev, id, slot, colour) => { button(dev, id, 'm' + String(slot).padStart(2, '0'), () => toggleMacro(slot), { colour }); macroButtons.push({ dev, id, slot }) }
+      const recOn = (dev, id, colour) => { button(dev, id, 'rec', () => { if (auto.rec) stopRec(); else startRec() }, { colour }); recButtons.push({ dev, id }) }
+      const flipView = () => setView(view === 'grid' ? 'program' : 'grid')
+      const stepSeed = (d) => setSeed(seedOrder[(seedOrder.indexOf(seedKind) + d + seedOrder.length) % seedOrder.length])
+      const SWITCHES = [['Rvrs', S.rvrs], ['Frza', S.frza], ['Frzb', S.frzb], ['Grid', S.grid], ['Void', S.void], ['Cntr', PL.cntr]]
+      setInterval(() => {   // lamps that follow a state: switches, running macros, the recorder
+        for (const { dev, id, knob } of switches) lampTo(dev, id, knob() > 0.5 ? 1 : idle(dev))
+        for (const { dev, id, slot } of macroButtons) { const m = macroAt(slot); lampTo(dev, id, m && m.running ? 1 : idle(dev)) }
+        for (const { dev, id } of recButtons) lampTo(dev, id, auto.rec ? 1 : idle(dev))
+      }, 200)
+      const remountPanel = () => { const host = panel && panel.root && panel.root.parentNode; if (!host) return; panel.destroy(); panel = mountPanel(host, midi, panelOpts); markGroup() }
+      const wired = new Set()
+      const wireWhenPlugged = (dev, wire) => {
+        const plugged = () => dev.inputs.some(n => (dev.profile.match instanceof RegExp ? dev.profile.match.test(n) : true))
+        const go = () => { if (!plugged() || wired.has(dev)) return; wired.add(dev); try { wire() } catch (e) { console.warn(`[herder] ${dev.id}: wiring failed`, e) } remountPanel(); say(`${SURFACE_NAME[dev.id] || dev.id} plugged in`) }
+        go(); dev.onTransport(go)
+      }
+      // XL3
+      const xl = midi.device('xl3daw')
+      const XL_ENC = [   // three rows of eight: label and the knob it is a second home of
+        [['ZOOM', A.zoom], ['ROT', A.rot], ['X', A.x], ['Y', A.y], ['BLUR', A.blur], ['DLAY', A.delay], ['PTCH', A.pitch], ['YAW', A.yaw]],
+        [['ZOOM', B.zoom], ['ROT', B.rot], ['X', B.x], ['Y', B.y], ['BLUR', B.blur], ['DLAY', B.delay], ['PTCH', B.pitch], ['YAW', B.yaw]],
+        [['FRQ1', SD.frq1], ['KAL1', SD.kal1], ['Knd1', SD.knd1], ['FRQ2', SD.frq2], ['KAL2', SD.kal2], ['SDLY', SD.sdly], ['RBTH', PL.rbth], ['ZBTH', PL.zbth]]
+      ]
+      const XL_FADERS = [['XFAD', S.xfad], ['GNA', A.gain], ['GNB', B.gain], ['S1A', SD.s1a], ['S2B', SD.s2b], ['PERI', S.peri], ['ATOB', R.atob], ['BTOA', R.btoa]]
+      const XL_ROW_COLOUR = [hue('red'), hue('blue'), hue('green')]
+      const xlLinks = new Map()   // 'group,n' -> { id, label, fn, fader }
+      const wireXl = () => {
+        XL_ENC.forEach((row, r) => row.forEach(([label, knob], i) => { const id = [r + 1, i + 1]; xlLinks.set(id.join(), { id, label, fn: xl.link(id, knob, { label, colour: XL_ROW_COLOUR[r] }) }) }))
+        XL_FADERS.forEach(([label, knob], i) => { const id = [4, i + 1]; xlLinks.set(id.join(), { id, label, fader: true, fn: xl.link(id, knob, { label }) }) })
+        SWITCHES.forEach(([label, knob], i) => switchOn(xl, [5, i + 1], label, knob, hue('orange')))
+        button(xl, [5, 7], 'homA', () => home(A), { colour: hue('red') }); button(xl, [5, 8], 'homB', () => home(B), { colour: hue('blue') })
+        heldOn(xl, [6, 1], 'cuta', CUT.a, hue('red')); heldOn(xl, [6, 2], 'cutb', CUT.b, hue('blue')); heldOn(xl, [6, 3], 'cutx', CUT.x, hue('yellow'))
+        recOn(xl, [6, 4], hue('red')); button(xl, [6, 5], 'clr', stopAuto, { colour: WHITE }); button(xl, [6, 6], 'view', flipView, { colour: hue('yellow') })
+        macroOn(xl, [6, 7], 1, hue('purple')); macroOn(xl, [6, 8], 2, hue('purple'))
+        xl.screen(['HERDER', 'A  B  seeds', 'XFAD GNA GNB S1A S2B PERI ATOB BTOA'])
+        // the OLED: a knob's label and value as it turns (a fader says while it waits to be caught)
+        midi.onEvent((ev) => {
+          if (ev.device !== xl.id || ev.type !== 'cc' || !ev.registered) return
+          const w = xl.profile.locate(ev.number, ev.channel); const L = w && xlLinks.get(w.join())
+          if (L) xl.text(L.id, [L.label, fmtV(L.fn()), L.fader && !ev.caught ? 'move to catch' : ''])
+        })
+      }
+      // nano
+      const nk = midi.device('nano')
+      const NANO_CAM = ['gain', 'zoom', 'rot', 'x', 'y', 'blur', 'delay', 'persist']   // knobs 1-8: the focused camera's first eight (CAM labels 1-8)
+      const MON_K = ['hue', 'sat', 'brt', 'con']
+      const focus = { cam: 0, mon: 1 }
+      let nanoCam = [], nanoMon = []
+      const showFocus = () => { [0, 1].forEach(i => lampTo(nk, [3, i + 1], focus.cam === i ? 1 : 0)); [1, 2, 3, 4].forEach(m => lampTo(nk, [4, m], focus.mon === m ? 1 : 0)) }
+      const focusCam = (i) => { focus.cam = i; const L = i ? B : A; nanoCam.forEach((f, k) => f.relink(L[NANO_CAM[k]])); showFocus(); say(`nano knobs: camera ${i ? 'B' : 'A'}`) }
+      const focusMon = (m) => { focus.mon = m; nanoMon.forEach((f, k) => f.relink(M[m][MON_K[k]])); showFocus(); say(`nano faders 1-4: monitor ${m} (${['', 'A direct', 'A mirror', 'B direct', 'B mirror'][m]})`) }
+      const wireNano = () => {
+        nanoCam = NANO_CAM.map((k, i) => nk.link([1, i + 1], A[k], { label: CAM[i] }))
+        nanoMon = MON_K.map((k, i) => nk.link([2, i + 1], M[1][k], { label: k.toUpperCase() }))
+        ;[['XFAD', S.xfad], ['PERI', S.peri], ['S1A', SD.s1a], ['S2B', SD.s2b]].forEach(([label, knob], i) => nk.link([2, 5 + i], knob, { label }))
+        button(nk, [3, 1], 'camA', () => focusCam(0)); button(nk, [3, 2], 'camB', () => focusCam(1))
+        button(nk, [3, 3], 'homA', () => home(A)); button(nk, [3, 4], 'homB', () => home(B))
+        heldOn(nk, [3, 5], 'cuta', CUT.a); heldOn(nk, [3, 6], 'cutb', CUT.b); heldOn(nk, [3, 7], 'cutx', CUT.x)
+        ;[1, 2, 3, 4].forEach(m => button(nk, [4, m], 'mon' + m, () => focusMon(m)))
+        ;[5, 6, 7, 8].forEach(n => macroOn(nk, [4, n], n - 4))
+        SWITCHES.forEach(([label, knob], i) => switchOn(nk, [5, i + 1], label, knob))
+        // transport row: 1 track <, 2 track >, 3 cycle, 4 rewind, 5 forward, 6 stop, 7 play, 8 record
+        button(nk, [6, 1], 'sd<', () => stepSeed(-1)); button(nk, [6, 2], 'sd>', () => stepSeed(1))
+        button(nk, [6, 3], 'clr', stopAuto); button(nk, [6, 6], 'rset', resetAll); button(nk, [6, 7], 'view', flipView); recOn(nk, [6, 8])
+        showFocus()
+      }
+      wireWhenPlugged(xl, wireXl)
+      wireWhenPlugged(nk, wireNano)
+      window.herder.surfaces = { xl, nano: nk, focusCam, focusMon, focus }
       // labels from before loops were letters and seeds numbers everywhere; patches saved then still open
       const LABEL_WAS = { LEVA: 'S1A', LEVB: 'S2B', SFRQ: 'FRQ1', SKAL: 'KAL1', FRQB: 'FRQ2', KALB: 'KAL2', Kind: 'Knd1', KndB: 'Knd2', AtoB: 'ATOB', BtoA: 'BTOA' }
       const SEED_KINDS = ['osc', 'noise', 'voronoi', 'cam', 'screen', 'video', 'image', 'sketch']

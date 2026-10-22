@@ -281,6 +281,47 @@ sends a note of the same number. Chrome asks once for Web MIDI on the page's ori
 Without an EC4 the virtual panel does the same job: drag up or down, wheel, click is a push, shift
 is fine. It sends the same bytes the device would.
 
+## The Launch Control XL 3 and the nanoKONTROL2
+
+Both play beside the EC4 or instead of it; plug one in and the page wires it (the header lists the
+surfaces it sees, the panel draws each in its own shape). Every knob on them is a second home of a
+herder knob: turn either and both follow, a patch sets both. The faders are real faders, so after
+the value moved elsewhere a fader waits until it crosses the value and then takes it (the panel
+marks a waiting fader; the XL3's display says `move to catch`). Buttons do what the EC4 pushes and
+the keys do.
+
+**Launch Control XL 3** (DAW mode, the `LCXL3 n DAW` port pair; the page greets it and lets it go when
+it closes). A fixed layout, meant for tape on the box:
+
+| row | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| encoders, top (red) | ZOOM | ROT | X | Y | BLUR | DLAY | PTCH | YAW | camera A |
+| encoders, middle (blue) | ZOOM | ROT | X | Y | BLUR | DLAY | PTCH | YAW | camera B |
+| encoders, bottom (green) | FRQ1 | KAL1 | Knd1 | FRQ2 | KAL2 | SDLY | RBTH | ZBTH |
+| faders | XFAD | GNA | GNB | S1A | S2B | PERI | ATOB | BTOA |
+| buttons, upper (orange) | Rvrs | Frza | Frzb | Grid | Void | Cntr | home A | home B |
+| buttons, lower | cuta | cutb | cutx | rec | clr | view | macro 1 | macro 2 |
+
+A switch's lamp is bright when it is on, dim when off; `rec` is bright while recording, a macro
+button while its macro runs; the cuts light while held. The OLED shows a knob's name and value as it
+turns.
+
+**nanoKONTROL2**, after the Rust herder: the knobs and faders are the focused camera's and monitor's.
+
+| | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| knobs | GAIN | ZOOM | ROT | X | Y | BLUR | DLAY | PRST | of the focused camera |
+| faders | HUE | SAT | BRT | CON | XFAD | PERI | S1A | S2B | 1-4 of the focused monitor |
+| S | cam A | cam B | home A | home B | cuta | cutb | cutx | |
+| M | mon 1 | mon 2 | mon 3 | mon 4 | macro 1 | macro 2 | macro 3 | macro 4 |
+| R | Rvrs | Frza | Frzb | Grid | Void | Cntr | | |
+
+Transport: track `<` `>` step seed 1's kind, cycle = clr, stop = reset all (`r`), play = view, record
+= rec. The focused camera's S and monitor's M are lit, and the R lamps show the switches, once the
+page has put the nano's LEDs under its control (a sysex handshake on connect; without it the lamps
+light only while held and everything else still works). Camera A and monitor 1 are focused at the
+start; `herder.surfaces.focusCam(1)` and `focusMon(m)` do it from code.
+
 ## Recording and projecting
 
 Full screen is Ctrl+Cmd+F on the Mac; `h` hides the HUD; `p` puts the controls on the other screen.

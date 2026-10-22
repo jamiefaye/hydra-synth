@@ -4,6 +4,7 @@
   "use strict";
   const MODES$1 = ["r1", "r2", "abs", "abs14"];
   const CURVES = ["linear", "log", "exp"];
+  const PICKUPS = ["jump", "soft", "distance"];
   function decodeRelative(mode, v) {
     if (mode === "r1") return v === 0 ? 0 : v < 64 ? -v : 128 - v;
     if (mode === "r2") return v - 64;
@@ -53,8 +54,12 @@
         //   ('up': past max only, 'down': past min only; log never reaches 0). Endless encoders only
         fine: 0,
         // relative: divide the step by this while the encoder's push note is held (0 = off)
-        snap: true
+        snap: true,
         // relative: detents land on the grid of steps (of steps * fine while fine), so ends and round values are reachable
+        pickup: "jump",
+        // absolute: 'jump' | 'soft' | 'distance', see above
+        pickupScale: 1
+        // distance: value travel per full control travel
       }, defaults);
       this.controls = /* @__PURE__ */ new Map();
       this.notes = /* @__PURE__ */ new Map();
@@ -78,16 +83,18 @@
       if (!MODES$1.includes(cfg.mode)) throw new Error(`midi.cc: unknown mode "${cfg.mode}", use one of ${MODES$1.join(", ")}`);
       if (!CURVES.includes(cfg.curve)) throw new Error(`midi.cc: unknown curve "${cfg.curve}", use one of ${CURVES.join(", ")}`);
       if (cfg.curve === "log" && (cfg.min <= 0 || cfg.max <= 0)) throw new Error("midi.cc: log curve needs min and max > 0");
+      if (!PICKUPS.includes(cfg.pickup)) throw new Error(`midi.cc: unknown pickup "${cfg.pickup}", use one of ${PICKUPS.join(", ")}`);
       if (cfg.fineNote === void 0) cfg.fineNote = number;
       const k = key(cfg.channel, number);
       let rec = this.controls.get(k);
       if (!rec) {
-        rec = { number, config: cfg, pos: valueToPos(cfg, cfg.init), lastChannel: cfg.channel || 1, aliases: [{ channel: cfg.channel, number }] };
+        rec = { number, config: cfg, pos: valueToPos(cfg, cfg.init), lastChannel: cfg.channel || 1, aliases: [{ channel: cfg.channel, number }], phys: void 0, caught: cfg.pickup !== "soft" };
         this.controls.set(k, rec);
       } else {
         const value = posToValue(rec.config, rec.pos);
         rec.config = cfg;
         rec.pos = valueToPos(cfg, value);
+        if (cfg.pickup !== "soft") rec.caught = true;
       }
       return this._fnFor(rec, number);
     }
@@ -97,6 +104,7 @@
       fn.value = get;
       fn.set = (v) => {
         rec.pos = valueToPos(rec.config, v);
+        this._letGo(rec);
         this._emitSet(rec);
         return get();
       };
@@ -105,7 +113,10 @@
       Object.defineProperty(fn, "config", { get: () => rec.config });
       Object.defineProperty(fn, "v", { get });
       Object.defineProperty(fn, "pos", { get: () => rec.pos });
+      Object.defineProperty(fn, "caught", { get: () => rec.caught });
+      Object.defineProperty(fn, "phys", { get: () => rec.phys });
       Object.defineProperty(fn, "aliases", { get: () => rec.aliases.slice() });
+      Object.defineProperty(fn, "state", { value: this });
       return fn;
     }
     /**
@@ -160,16 +171,21 @@
         const rec = this.controls.get(k);
         if (rec) {
           rec.pos = valueToPos(rec.config, v);
+          this._letGo(rec);
           this._emitSet(rec);
         }
       }
+    }
+    // A value set from outside: a soft pickup has to catch it again
+    _letGo(rec) {
+      if (rec.config.pickup === "soft") rec.caught = false;
     }
     /** Every registered control as {channel, number, pos, value}, e.g. to refresh a device display. */
     positions() {
       const out = [];
       for (const [k, rec] of this.controls) {
         if (k !== key(rec.aliases[0].channel, rec.number)) continue;
-        for (const a of rec.aliases) out.push({ channel: a.channel || rec.lastChannel, number: a.number, pos: rec.pos, value: posToValue(rec.config, rec.pos) });
+        for (const a of rec.aliases) out.push({ channel: a.channel || rec.lastChannel, number: a.number, pos: rec.pos, value: posToValue(rec.config, rec.pos), caught: rec.caught, phys: rec.phys });
       }
       return out;
     }
@@ -255,8 +271,25 @@
     _applyPos(rec, channel, raw, pos, how) {
       const cfg = rec.config;
       const before = posToValue(cfg, rec.pos);
-      rec.pos = clamp01(pos);
-      const ev = { type: "cc", channel, number: rec.number, value: raw, registered: true, mode: how, before, after: posToValue(cfg, rec.pos), pos: rec.pos, aliases: rec.aliases };
+      pos = clamp01(pos);
+      const prev = rec.phys;
+      rec.phys = pos;
+      if (cfg.pickup === "soft" && !rec.caught) {
+        const near = Math.abs(pos - rec.pos) < 1 / 127;
+        const crossed = prev !== void 0 && (prev - rec.pos) * (pos - rec.pos) <= 0;
+        if (!near && !crossed) {
+          const ev2 = { type: "cc", channel, number: rec.number, value: raw, registered: true, mode: how, before, after: before, pos: rec.pos, phys: pos, caught: false, aliases: rec.aliases };
+          this._emit(ev2);
+          return ev2;
+        }
+        rec.caught = true;
+      }
+      if (cfg.pickup === "distance") {
+        if (prev !== void 0) rec.pos = rail(cfg, rec.pos + (pos - prev) * cfg.pickupScale);
+      } else {
+        rec.pos = pos;
+      }
+      const ev = { type: "cc", channel, number: rec.number, value: raw, registered: true, mode: how, before, after: posToValue(cfg, rec.pos), pos: rec.pos, phys: pos, caught: rec.caught, aliases: rec.aliases };
       this._emit(ev);
       return ev;
     }
@@ -299,6 +332,7 @@
     groups: 16,
     encodersPerGroup: 16,
     ...byOffset(1),
+    layout: [1, 2, 3, 4].map((r) => ({ group: null, row: r, kind: "endless", count: 4, label: `encoders, row ${r}` })),
     names: {}
   };
   const parm = {
@@ -310,6 +344,7 @@
     groups: 8,
     encodersPerGroup: 16,
     ...byOffset(14),
+    layout: [1, 2, 3, 4].map((r) => ({ group: null, row: r, kind: "endless", count: 4, label: `encoders, row ${r}` })),
     names: {}
   };
   const generic = {
@@ -321,7 +356,185 @@
     push: (group, n) => ({ note: n, channel: null }),
     names: {}
   };
-  const profiles = { ec4, parm, generic };
+  const XL3_ROWS = [
+    { kind: "endless", first: 13, label: "encoders, top row" },
+    { kind: "endless", first: 21, label: "encoders, middle row" },
+    { kind: "endless", first: 29, label: "encoders, bottom row" },
+    { kind: "bounded", first: 5, label: "faders" },
+    { kind: "button", first: 37, label: "buttons, upper row" },
+    { kind: "button", first: 45, label: "buttons, lower row", role: "pages" }
+  ];
+  const XL3_HEAD = [240, 0, 32, 41, 2, 21];
+  const xl3Row = (number) => XL3_ROWS.findIndex((r) => number >= r.first && number < r.first + 8);
+  const xl3Layout = (closed) => XL3_ROWS.map((r, i) => ({ group: i + 1, kind: r.kind, count: 8, label: r.label, closed: r.kind === "endless" ? closed : void 0, role: r.role }));
+  const xl3Buttons = (bytes) => {
+    if (!bytes || (bytes[0] & 240) !== 176) return bytes;
+    const number = bytes[1];
+    if (number < 37 || number > 52) return bytes;
+    return [(bytes[2] ? 144 : 128) | bytes[0] & 15, number, bytes[2] ? 100 : 0];
+  };
+  const xl3Ascii = (s) => Array.from(String(s ?? "").replace(/[^\x20-\x7e]/g, " ").slice(0, 16), (c) => c.charCodeAt(0));
+  const xl3TextFrames = (target, lines, opts = {}) => {
+    const out = [[...XL3_HEAD, 4, target, lines.length > 2 ? 98 : 97, 247]];
+    lines.slice(0, 3).forEach((l, i) => out.push([...XL3_HEAD, 6, target, i, ...xl3Ascii(l), 247]));
+    if (opts.show !== false) out.push([...XL3_HEAD, 4, target, 127, 247]);
+    return out;
+  };
+  const xl3 = {
+    name: "Novation Launch Control XL 3 (custom mode)",
+    id: "xl3",
+    match: /LCXL3 \d+ MIDI/i,
+    mode: "abs",
+    channel: 1,
+    pace: 20,
+    groups: XL3_ROWS.length,
+    encodersPerGroup: 8,
+    layout: xl3Layout(true),
+    encoder: (group, n) => ({ number: XL3_ROWS[group - 1].first + (n - 1), channel: 1 }),
+    push: (group, n) => {
+      if (group < 5) throw new Error("midi: the Launch Control XL 3 has no encoder push; its buttons are groups 5 and 6");
+      return { note: XL3_ROWS[group - 1].first + (n - 1), channel: 1 };
+    },
+    locate: (number, ch) => {
+      if (ch != null && ch !== 1) return null;
+      const g = xl3Row(number);
+      return g < 0 ? null : [g + 1, number - XL3_ROWS[g].first + 1];
+    },
+    translate: xl3Buttons,
+    feedback: {
+      // value: the default echo, the device takes it
+      lamp: (at, level2) => [176, at.number, Math.round(level2 * 127) & 127]
+    },
+    names: {}
+  };
+  const xl3daw = {
+    name: "Novation Launch Control XL 3 (DAW mode)",
+    id: "xl3daw",
+    match: /LCXL3 \d+ DAW/i,
+    mode: "r2",
+    channel: 16,
+    pace: 20,
+    groups: XL3_ROWS.length,
+    encodersPerGroup: 8,
+    layout: xl3Layout(false).map((r) => r.kind === "bounded" ? { ...r, mode: "abs" } : r),
+    // encoders report on 77..100 (the custom-mode number + 64), faders and buttons on their custom-mode numbers
+    encoder: (group, n) => {
+      const number = XL3_ROWS[group - 1].first + (n - 1);
+      if (group <= 3) return { number: number + 64, channel: 16 };
+      if (group === 4) return { number, channel: 16 };
+      return { number, channel: 1 };
+    },
+    // a knob's activity marker (the 'touch' on channel 15) is its push; buttons are their own notes
+    push: (group, n) => {
+      const number = XL3_ROWS[group - 1].first + (n - 1);
+      return group <= 4 ? { note: number, channel: 15 } : { note: number, channel: 1 };
+    },
+    locate: (number, ch) => {
+      if (ch === 16 || ch == null) {
+        if (number >= 77 && number <= 100) {
+          const g = xl3Row(number - 64);
+          return [g + 1, number - 64 - XL3_ROWS[g].first + 1];
+        }
+        if (number >= 5 && number <= 12) return [4, number - 4];
+        if (ch === 16) return null;
+      }
+      if (ch === 1 || ch == null) {
+        const g = xl3Row(number);
+        return g >= 4 ? [g + 1, number - XL3_ROWS[g].first + 1] : null;
+      }
+      return null;
+    },
+    translate: (bytes) => {
+      if (!bytes || (bytes[0] & 240) !== 176) return bytes;
+      const ch = (bytes[0] & 15) + 1;
+      if (ch === 15) {
+        const number = bytes[1] >= 77 ? bytes[1] - 64 : bytes[1];
+        return [(bytes[2] ? 144 : 128) | 14, number, bytes[2] ? 100 : 0];
+      }
+      return ch === 1 ? xl3Buttons(bytes) : bytes;
+    },
+    // the custom-mode number is what colours and display pages are addressed by
+    target: (at) => at.channel === 16 && at.number >= 77 ? at.number - 64 : at.number,
+    feedback: {
+      value: false,
+      colour: (at, index) => [176, xl3daw.target(at), index & 127],
+      // a lamp level in the button's own hue: the palette's families run light, full, mid, dim (core/palette.js)
+      lamp: (at, level2) => {
+        const base = at.colour === void 0 ? 3 : at.colour;
+        const family2 = base >= 4 && base < 60 ? base - base % 4 : null;
+        const index = level2 <= 0 ? 0 : family2 !== null ? family2 + (level2 > 0.66 ? 1 : level2 > 0.33 ? 2 : 3) : level2 > 0.5 ? base : 1;
+        return [176, xl3daw.target(at), index & 127];
+      },
+      text: (at, lines, opts) => xl3TextFrames(xl3daw.target(at), lines, Object.assign({ show: false }, opts)),
+      page: (lines, opts) => xl3TextFrames(53, lines, opts)
+    },
+    connect: () => [
+      [...XL3_HEAD, 2, 127, 247],
+      // DAW mode on
+      [182, 69, 127],
+      [182, 72, 127],
+      [182, 73, 127],
+      // the three encoder rows relative
+      [182, 71, 127],
+      // activity ('touch') messages on
+      // every LED off: the unit keeps whatever the last host left lit, and a dark knob means 'not a knob'
+      ...[...Array(24)].map((_, i) => [176, 13 + i, 0]),
+      ...[...Array(16)].map((_, i) => [176, 37 + i, 0])
+    ],
+    release: () => [[...XL3_HEAD, 2, 0, 247]],
+    names: {}
+  };
+  const NANO_ROWS = [
+    { kind: "bounded", first: 16, count: 8, label: "knobs", fill: 1 },
+    { kind: "bounded", first: 0, count: 8, label: "faders", fill: 2 },
+    { kind: "button", first: 32, count: 8, label: "S buttons" },
+    { kind: "button", first: 48, count: 8, label: "M buttons" },
+    { kind: "button", first: 64, count: 8, label: "R buttons" },
+    { kind: "button", numbers: [58, 59, 46, 43, 44, 42, 41, 45], count: 8, label: "transport: track <, track >, cycle, rewind, forward, stop, play, record", role: "pageStep", step: [1, 2] },
+    { kind: "button", numbers: [60, 61, 62], count: 3, label: "marker: set, <, >" }
+  ];
+  const nanoNumber = (row, n) => row.numbers ? row.numbers[n - 1] : row.first + (n - 1);
+  const nanoRowOf = (number) => NANO_ROWS.findIndex((r) => r.numbers ? r.numbers.includes(number) : number >= r.first && number < r.first + r.count);
+  const nano = {
+    name: "Korg nanoKONTROL2",
+    id: "nano",
+    match: /nanoKONTROL/i,
+    mode: "abs",
+    channel: null,
+    // the value model takes any channel; lamps go on the learned global channel
+    groups: NANO_ROWS.length,
+    encodersPerGroup: 8,
+    layout: NANO_ROWS.map((r, i) => ({ group: i + 1, kind: r.kind, count: r.count, label: r.label, fill: r.fill, role: r.role, step: r.step })),
+    encoder: (group, n) => {
+      const row = NANO_ROWS[group - 1];
+      if (!row || n < 1 || n > row.count) throw new Error(`midi: no nanoKONTROL2 control at [${group}, ${n}]`);
+      return { number: nanoNumber(row, n), channel: null };
+    },
+    push: (group, n) => {
+      const row = NANO_ROWS[group - 1];
+      if (!row || row.kind !== "button") throw new Error("midi: the nanoKONTROL2 has no push on its knobs and faders; its buttons are groups 3 to 7");
+      return { note: nanoNumber(row, n), channel: null };
+    },
+    locate: (number) => {
+      const g = nanoRowOf(number);
+      if (g < 0) return null;
+      const row = NANO_ROWS[g];
+      return [g + 1, row.numbers ? row.numbers.indexOf(number) + 1 : number - row.first + 1];
+    },
+    translate: (bytes) => {
+      if (!bytes || (bytes[0] & 240) !== 176) return bytes;
+      const g = nanoRowOf(bytes[1]);
+      if (g < 0 || NANO_ROWS[g].kind !== "button") return bytes;
+      return [(bytes[2] ? 144 : 128) | bytes[0] & 15, bytes[1], bytes[2] ? 100 : 0];
+    },
+    feedback: {
+      value: false,
+      // a lamp is the button's own number, 127 or 0, on the global channel the handshake learned
+      lamp: (at, level2, device) => [176 | (device && device.nano && device.nano.channel || 0) & 15, at.number & 127, level2 > 0 ? 127 : 0]
+    },
+    names: {}
+  };
+  const profiles = { ec4, parm, generic, xl3, xl3daw, nano };
   function resolveControl(profile, id) {
     if (typeof id === "number") return { number: id, channel: profile ? profile.channel : null };
     if (Array.isArray(id) && id.length === 2) {
@@ -346,6 +559,395 @@
     }
     throw new Error(`midi: bad control id ${JSON.stringify(id)}`);
   }
+  const defined$2 = (obj) => Object.fromEntries(Object.entries(obj || {}).filter(([, v]) => v !== void 0));
+  const frames = (x) => x == null ? [] : Array.isArray(x[0]) ? x : [x];
+  class Device {
+    constructor(controller, profile, options = {}) {
+      this.controller = controller;
+      this.opts = Object.assign({ mode: "r2", channel: null, steps: 64, feedback: true, pace: void 0, match: void 0 }, defined$2(options));
+      this._pages = [];
+      this.page = 1;
+      this._pageListeners = /* @__PURE__ */ new Set();
+      this.profile = null;
+      this.transport = null;
+      this.inputs = [];
+      this.outputs = [];
+      this._queue = [];
+      this._timer = null;
+      this._nextAt = 0;
+      this._colours = /* @__PURE__ */ new Map();
+      this._lamps = /* @__PURE__ */ new Map();
+      this._labelListeners = /* @__PURE__ */ new Set();
+      this._transportListeners = /* @__PURE__ */ new Set();
+      this.stateFor(1);
+      this.use(profile || {}, options.extra || {});
+      this.id = options.id || this.profile.id || (this.profile.name ? String(this.profile.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : "device");
+    }
+    get state() {
+      return this._pages[this.page - 1];
+    }
+    get pages() {
+      return this._pages.length;
+    }
+    /** The value model of a page (made on first use, with the device's defaults). */
+    stateFor(page) {
+      while (this._pages.length < page) {
+        const st = new MidiState(this._pages[0] ? this._pages[0].defaults : { mode: this.opts.mode, channel: this.opts.channel, steps: this.opts.steps });
+        const index = this._pages.length;
+        this._pages.push(st);
+        st.onEvent((ev) => {
+          ev.device = this.id;
+          ev.page = index + 1;
+          if (index + 1 === this.page && this.opts.feedback && ev.registered && ev.pos !== void 0 && (ev.type === "cc" || ev.type === "set")) {
+            for (const a of ev.aliases || [{ channel: ev.channel, number: ev.number }]) this.sendFeedback(a.channel || ev.channel, a.number, ev.pos);
+          }
+          if (this.controller) this.controller._emit(ev, this);
+        });
+      }
+      return this._pages[page - 1];
+    }
+    /** Put another page on the surface: its values, colours and names go out; knobs it leaves empty go dark. */
+    setPage(page) {
+      page = Math.max(1, page | 0);
+      if (page === this.page && this._pages[page - 1]) return this.page;
+      const before = this.state;
+      this.stateFor(page);
+      this.page = page;
+      const now = this.state;
+      const fb = this.profile.feedback || {};
+      for (const [k, rec] of before.controls) {
+        if (now.controls.has(k)) continue;
+        const a = rec.aliases[0];
+        if (fb.colour) this.send(fb.colour({ number: a.number, channel: a.channel, ...this._where(a.number, a.channel) }, 0, this), `colour:${a.channel}:${a.number}`);
+        if (fb.text) this.send(fb.text({ number: a.number, channel: a.channel, ...this._where(a.number, a.channel) }, [""], { show: false }, this), `text:${a.channel}:${a.number}`);
+      }
+      this.refresh();
+      for (const fn of this._pageListeners) {
+        try {
+          fn(page);
+        } catch (e) {
+        }
+      }
+      return this.page;
+    }
+    onPage(fn) {
+      this._pageListeners.add(fn);
+      return () => this._pageListeners.delete(fn);
+    }
+    get match() {
+      return this.opts.match !== void 0 ? this.opts.match : this.profile && this.profile.match || null;
+    }
+    get pace() {
+      return this.opts.pace !== void 0 ? this.opts.pace : this.profile && this.profile.pace || 0;
+    }
+    get isDefault() {
+      return !!this.controller && this.controller.default === this;
+    }
+    /** Adopt a device profile: defaults for mode/channel plus name and [group, n] addressing. */
+    use(profile, extra = {}) {
+      this.profile = Object.assign({}, profile, extra, { names: Object.assign({}, profile && profile.names || {}, extra.names || {}) });
+      for (const st of this._pages) {
+        if (this.profile.mode) st.defaults.mode = this.profile.mode;
+        if (this.profile.channel !== void 0) st.defaults.channel = this.profile.channel;
+      }
+      return this.profile;
+    }
+    /** Add or replace control names: names({ gain: [1, 1], rot: [1, 2] }) */
+    names(map) {
+      Object.assign(this.profile.names, map);
+      return this.profile.names;
+    }
+    /** Where a control sits: { number, channel, group, n } (group and n when the profile can say). */
+    at(id) {
+      const { number, channel } = resolveControl(this.profile, id);
+      const where = this.profile.locate ? this.profile.locate(number, channel) : null;
+      return { number, channel, group: where ? where[0] : void 0, n: where ? where[1] : void 0 };
+    }
+    _row(at) {
+      if (!this.profile.layout || at.group === void 0) return null;
+      return this.profile.layout.find((r) => r.group === at.group) || null;
+    }
+    /**
+     * cc(id, min, max, init) or cc(id, opts); id = number | [group, n] | 'name'.
+     * opts.label names the control on a display the device can write (EC4 OLED names, XL3 pages);
+     * opts.colour is a palette index for its LED where the device has one. A bounded row (fader,
+     * pot) takes soft pickup unless opts.pickup says otherwise.
+     */
+    cc(id, a, b, c) {
+      const at = this.at(id);
+      const opts = typeof a === "object" && a !== null ? defined$2(a) : defined$2({ min: a, max: b, init: c });
+      if (opts.channel === void 0 && at.channel != null) opts.channel = at.channel;
+      const row = this._row(at);
+      if (row && row.mode && opts.mode === void 0) opts.mode = row.mode;
+      const mode = opts.mode || this.state.defaults.mode;
+      if (row && row.kind === "bounded" && opts.pickup === void 0 && mode !== "r1" && mode !== "r2") opts.pickup = "soft";
+      const page = opts.page || this.page;
+      delete opts.page;
+      const st = this.stateFor(page);
+      const before = st.controls.get(`${opts.channel == null ? "*" : opts.channel}:${at.number}`);
+      const hadLabel = before ? before.config.label : void 0;
+      const hadColour = before ? before.config.colour : void 0;
+      const fn = st.cc(at.number, opts);
+      fn.page = page;
+      fn.device = this;
+      const live = page === this.page;
+      if (opts.label !== void 0 && opts.label !== hadLabel) {
+        if (live) this.text(id, [opts.label], { show: false });
+        for (const l of this._labelListeners) {
+          try {
+            l();
+          } catch (e) {
+          }
+        }
+        if (this.controller) this.controller._labels(this);
+      }
+      if (live && opts.colour !== void 0 && opts.colour !== hadColour) this.colour(id, opts.colour);
+      return fn;
+    }
+    /** alias(id, ofId): bind another control to an existing one (one value, two places). */
+    alias(id, ofId) {
+      const { number, channel } = resolveControl(this.profile, id);
+      const of = resolveControl(this.profile, ofId);
+      return this.state.alias(number, of.number, { channel: channel == null ? of.channel : channel });
+    }
+    /**
+     * link(id, source, opts): a control here that is a second home of a control on another device
+     * (or this one): one value on two surfaces, where alias() is one value on two knobs of the same
+     * surface. A turn or a move here sets the source; a move of the source (its own knob, set(), a
+     * restored patch) is written here, where a fader lets go of its soft pickup and catches again.
+     * Range, curve, wrap and steps come from the source unless opts says otherwise; label, colour and
+     * pickup are this device's, and the source's fine push is not copied (this device has its own).
+     * Returns this device's fn with .relink(source) (the same fader for another knob, what a focus
+     * button does: the fader lets go and catches the new value), .unlink() and .source.
+     */
+    link(id, source, opts = {}) {
+      const isControl = (f) => typeof f === "function" && f.state && Array.isArray(f.aliases) && f.aliases.length;
+      if (!isControl(source)) throw new Error("midi.link: the source must be a control from cc()");
+      const COPIED = ["min", "max", "curve", "wrap", "steps", "snap"];
+      const same = (a, b) => !!a && !!b && a.number === b.number && (a.channel == null || b.channel == null || a.channel === b.channel);
+      let src = source, offSrc = null, offMine = null, busy = false;
+      const register = () => {
+        const o = {};
+        for (const k of COPIED) if (src.config[k] !== void 0) o[k] = src.config[k];
+        return this.cc(id, Object.assign(o, defined$2(opts), { init: src() }));
+      };
+      const mine = register();
+      const mineHome = mine.aliases[0];
+      const follow = (ev) => {
+        if (busy || !ev.registered || ev.type !== "cc" && ev.type !== "set" || ev.caught === false || !same(ev.aliases && ev.aliases[0], src.aliases[0])) return;
+        if (mine() === ev.after) return;
+        busy = true;
+        try {
+          mine.set(ev.after);
+        } finally {
+          busy = false;
+        }
+      };
+      const lead = (ev) => {
+        if (busy || !ev.registered || ev.type !== "cc" || ev.caught === false || !same(ev.aliases && ev.aliases[0], mineHome)) return;
+        busy = true;
+        try {
+          src.set(ev.after);
+        } finally {
+          busy = false;
+        }
+      };
+      const attach = () => {
+        offSrc = src.state.onEvent(follow);
+        offMine = mine.state.onEvent(lead);
+      };
+      const detach = () => {
+        if (offSrc) offSrc();
+        if (offMine) offMine();
+        offSrc = offMine = null;
+      };
+      attach();
+      mine.relink = (next) => {
+        if (!isControl(next)) throw new Error("midi.link: relink wants a control from cc()");
+        detach();
+        src = next;
+        register();
+        busy = true;
+        try {
+          mine.set(src());
+        } finally {
+          busy = false;
+        }
+        attach();
+        return mine;
+      };
+      mine.unlink = () => {
+        detach();
+        return mine;
+      };
+      Object.defineProperty(mine, "source", { get: () => src });
+      return mine;
+    }
+    /** note(id, opts); id = number | [group, n] | 'name' (a push, a button, a touch) */
+    note(id, opts = {}) {
+      const { note, channel } = resolvePush(this.profile, id);
+      const o = Object.assign({}, opts);
+      if (o.channel === void 0 && channel != null) o.channel = channel;
+      return this.state.note(note, o);
+    }
+    snapshot() {
+      return this.state.snapshot();
+    }
+    restore(snap) {
+      return this.state.restore(snap);
+    }
+    handleMessage(bytes) {
+      if (bytes && bytes[0] === 240) return this.controller ? this.controller.handleSysex(bytes, this) : { type: "sysex", length: bytes.length };
+      const b = this.profile.translate ? this.profile.translate(bytes) : bytes;
+      return b ? this.state.handleMessage(b) : null;
+    }
+    // ---- feedback
+    /**
+     * Queue bytes for the device, paced by profile.pace. A key coalesces: a newer frame with the
+     * same key replaces one still waiting. Frames are handed to the transport a short window ahead
+     * with a timestamp each (Web MIDI sends them on time itself), so the pacing survives a page
+     * whose timers are throttled; what is beyond the window waits here, where it can still be replaced.
+     */
+    send(bytes, key2) {
+      if (!this.transport || !this.transport.send) return false;
+      if (key2 !== void 0) this._queue = this._queue.filter((q) => q.key !== key2);
+      for (const f of frames(bytes)) this._queue.push({ bytes: f, key: key2 });
+      this._drain();
+      return true;
+    }
+    _now() {
+      return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    }
+    _drain() {
+      const pace = this.pace;
+      if (!pace) {
+        while (this._queue.length) this._put(this._queue.shift().bytes);
+        return;
+      }
+      const now = this._now();
+      if (!(this._nextAt > now)) this._nextAt = now;
+      const horizon = now + Math.max(pace * 4, 100);
+      while (this._queue.length && this._nextAt <= horizon) {
+        this._put(this._queue.shift().bytes, this._nextAt);
+        this._nextAt += pace;
+      }
+      if (this._queue.length && !this._timer) {
+        this._timer = setTimeout(() => {
+          this._timer = null;
+          this._drain();
+        }, Math.max(1, Math.round((horizon - now) / 2)));
+      }
+    }
+    _put(bytes, at) {
+      try {
+        this.transport.send(bytes, at);
+      } catch (e) {
+      }
+    }
+    /** Send everything waiting now, unpaced (before a release, on close). */
+    flush() {
+      if (this._timer) {
+        clearTimeout(this._timer);
+        this._timer = null;
+      }
+      while (this._queue.length) this._put(this._queue.shift().bytes);
+    }
+    /** Echo a control's 0..1 position to the device (a display, a ring, a written encoder value). */
+    sendFeedback(channel, number, pos) {
+      if (!this.opts.feedback || !this.transport || !this.transport.send) return;
+      const fb = this.profile.feedback || {};
+      if (fb.value === false) return;
+      const shown = Math.min(Math.max(pos, 0), 1);
+      const at = { number, channel, ...this._where(number, channel) };
+      const bytes = fb.value ? fb.value(at, shown, this) : [176 | (channel || 1) - 1, number & 127, Math.round(shown * 127) & 127];
+      if (bytes) this.send(bytes, `value:${channel}:${number}`);
+    }
+    _where(number, channel) {
+      const w = this.profile.locate ? this.profile.locate(number, channel) : null;
+      return w ? { group: w[0], n: w[1] } : {};
+    }
+    /** LED colour of a control, a palette index (devices with RGB LEDs). */
+    colour(id, index) {
+      const fb = this.profile.feedback || {};
+      if (!fb.colour) return false;
+      const at = this.at(id);
+      this._colours.set(`${at.channel}:${at.number}`, index | 0);
+      return this.send(fb.colour(at, index | 0, this), `colour:${at.channel}:${at.number}`);
+    }
+    /** A button lamp, 0..1 (off, dim, bright as the device allows), in the colour the button was given. */
+    lamp(id, level2 = 1) {
+      const fb = this.profile.feedback || {};
+      if (!fb.lamp) return false;
+      const at = this.at(id);
+      at.colour = this._colours.get(`${at.channel}:${at.number}`);
+      const lv = Math.min(Math.max(+level2 || 0, 0), 1);
+      this._lamps.set(`${at.channel}:${at.number}`, { id, level: lv });
+      return this.send(fb.lamp(at, lv, this), `lamp:${at.channel}:${at.number}`);
+    }
+    /** A control's own display page: lines of text (devices with a per-control display). */
+    text(id, lines, opts = {}) {
+      const fb = this.profile.feedback || {};
+      if (!fb.text) return false;
+      const at = this.at(id);
+      return this.send(fb.text(at, [].concat(lines), opts, this), `text:${at.channel}:${at.number}`);
+    }
+    /** The device's static display (the feedback hook is still called `page`). */
+    screen(lines, opts = {}) {
+      const fb = this.profile.feedback || {};
+      if (!fb.page) return false;
+      return this.send(fb.page([].concat(lines), opts, this), "page");
+    }
+    /** Resend every control value (and colour) to the device. */
+    refresh() {
+      for (const p of this.state.positions()) this.sendFeedback(p.channel, p.number, p.pos);
+      for (const [, rec] of this.state.controls) {
+        if (rec.config.colour !== void 0) this.colour(rec.number, rec.config.colour);
+        if (rec.config.label !== void 0) this.text(rec.number, [rec.config.label], { show: false });
+      }
+      for (const { id, level: level2 } of this._lamps.values()) this.lamp(id, level2);
+    }
+    // ---- transport
+    onLabels(fn) {
+      this._labelListeners.add(fn);
+      return () => this._labelListeners.delete(fn);
+    }
+    onTransport(fn) {
+      this._transportListeners.add(fn);
+      return () => this._transportListeners.delete(fn);
+    }
+    /** Called by an adapter once this device's ports are open (and again when they change). */
+    attachTransport(transport) {
+      this.transport = transport;
+      this.inputs = transport.inputs || [];
+      this.outputs = transport.outputs || [];
+      if (this.profile.connect) this.send(this.profile.connect(this));
+      this.refresh();
+      for (const fn of this._transportListeners) {
+        try {
+          fn(transport);
+        } catch (e) {
+        }
+      }
+      if (this.controller) this.controller._transportChanged(this);
+    }
+    /** Say goodbye to the device (DAW mode off, lamps as they were) without closing the ports. */
+    release() {
+      if (this.profile.release && this.transport) {
+        this.send(this.profile.release(this));
+        this.flush();
+      }
+    }
+    close() {
+      this.release();
+      if (this.transport && this.transport.close) {
+        try {
+          this.transport.close();
+        } catch (e) {
+        }
+      }
+      this.transport = null;
+    }
+  }
   const defined$1 = (obj) => Object.fromEntries(Object.entries(obj || {}).filter(([, v]) => v !== void 0));
   class Controller {
     constructor(options = {}) {
@@ -357,145 +959,496 @@
         feedback: true,
         profile: null
       }, defined$1(options));
-      this.state = new MidiState({ mode: this.opts.mode, channel: this.opts.channel, steps: this.opts.steps });
-      this.profile = null;
-      this.transport = null;
-      this.inputs = [];
-      this.outputs = [];
+      this.devices = /* @__PURE__ */ new Map();
+      this._order = [];
       this.ready = Promise.resolve(this);
       this.onInputsChanged = null;
+      this.lastEvent = null;
+      this._listeners = /* @__PURE__ */ new Set();
       this._sysexListeners = /* @__PURE__ */ new Set();
       this._transportListeners = /* @__PURE__ */ new Set();
       this._labelListeners = /* @__PURE__ */ new Set();
       this._logging = !!this.opts.log;
-      this._unlisten = this.state.onEvent((ev) => {
-        if (this._logging) console.log("[midi]", describeEvent(ev));
-        if (this.opts.feedback && ev.registered && ev.pos !== void 0 && (ev.type === "cc" || ev.type === "set")) {
-          for (const a of ev.aliases || [{ channel: ev.channel, number: ev.number }]) this.sendFeedback(a.channel || ev.channel, a.number, ev.pos);
-        }
-      });
-      if (this.opts.profile) this.use(this.opts.profile);
+      this.add(this.opts.profile, { mode: this.opts.mode, channel: this.opts.channel, steps: this.opts.steps, feedback: this.opts.feedback });
     }
-    /** Adopt a device profile: defaults for mode/channel plus name and [group, n] addressing. */
-    use(profile, extra = {}) {
-      this.profile = Object.assign({}, profile, extra, { names: Object.assign({}, profile.names || {}, extra.names || {}) });
-      if (this.profile.mode) this.state.defaults.mode = this.profile.mode;
-      if (this.profile.channel !== void 0) this.state.defaults.channel = this.profile.channel;
-      return this.profile;
+    /** Add a device: add(profile, { id, match, pace, mode, channel, steps, feedback, extra }). The first added is the default. */
+    add(profile, options = {}) {
+      const dev = new Device(this, profile, Object.assign({ feedback: this.opts.feedback }, options));
+      let id = dev.id;
+      let i = 2;
+      while (this.devices.has(id)) id = `${dev.id}-${i++}`;
+      dev.id = id;
+      this.devices.set(id, dev);
+      this._order.push(dev);
+      return dev;
     }
-    /** Add or replace control names: names({ gain: [1, 1], rot: [1, 2] }) */
+    /** A device by id (or the device itself); undefined when there is none. */
+    device(id) {
+      return id instanceof Device ? id : this.devices.get(id);
+    }
+    get default() {
+      return this._order[0];
+    }
+    // ---- the default device's face, as before there were several
+    get state() {
+      return this.default.state;
+    }
+    get profile() {
+      return this.default.profile;
+    }
+    set profile(p) {
+      this.default.profile = p;
+    }
+    get transport() {
+      return this.default.transport;
+    }
+    get inputs() {
+      return this._order.flatMap((d) => d.inputs);
+    }
+    get outputs() {
+      return this._order.flatMap((d) => d.outputs);
+    }
+    get last() {
+      return this.lastEvent;
+    }
+    use(profile, extra) {
+      return this.default.use(profile, extra);
+    }
     names(map) {
       if (!this.profile) throw new Error("midi.names: call use(profile) first");
-      Object.assign(this.profile.names, map);
-      return this.profile.names;
+      return this.default.names(map);
     }
-    /**
-     * cc(id, min, max, init) or cc(id, opts); id = number | [group, n] | 'name'.
-     * opts.label (up to 4 characters) names the encoder on a device display that can be
-     * written live (EC4: midi.ec4.display); listeners from onLabels hear about it.
-     */
     cc(id, a, b, c) {
-      const { number, channel } = resolveControl(this.profile, id);
-      const opts = typeof a === "object" && a !== null ? defined$1(a) : defined$1({ min: a, max: b, init: c });
-      if (opts.channel === void 0 && channel != null) opts.channel = channel;
-      const before = this.state.controls.get(`${opts.channel == null ? "*" : opts.channel}:${number}`);
-      const hadLabel = before ? before.config.label : void 0;
-      const fn = this.state.cc(number, opts);
-      if (opts.label !== void 0 && opts.label !== hadLabel) for (const l of this._labelListeners) {
-        try {
-          l();
-        } catch (e) {
-        }
-      }
-      return fn;
+      return this.default.cc(id, a, b, c);
     }
-    /** alias(id, ofId): bind another encoder to an existing control (one value, two places). */
     alias(id, ofId) {
-      const { number, channel } = resolveControl(this.profile, id);
-      const of = resolveControl(this.profile, ofId);
-      return this.state.alias(number, of.number, { channel: channel == null ? of.channel : channel });
+      return this.default.alias(id, ofId);
     }
-    /** note(id, opts); id = number | [group, n] | 'name' (the encoder's push) */
-    note(id, opts = {}) {
-      const { note, channel } = resolvePush(this.profile, id);
-      const o = Object.assign({}, opts);
-      if (o.channel === void 0 && channel != null) o.channel = channel;
-      return this.state.note(note, o);
+    link(id, source, opts) {
+      return this.default.link(id, source, opts);
     }
-    handleMessage(bytes) {
-      if (bytes && bytes[0] === 240) return this.handleSysex(bytes);
-      return this.state.handleMessage(bytes);
+    note(id, opts) {
+      return this.default.note(id, opts);
     }
-    /** System exclusive messages go to onSysex listeners, not to the value model. */
-    handleSysex(bytes) {
-      for (const fn of this._sysexListeners) fn(bytes);
-      return { type: "sysex", length: bytes.length };
+    snapshot() {
+      return this.default.snapshot();
+    }
+    restore(snap) {
+      return this.default.restore(snap);
+    }
+    sendFeedback(channel, number, pos) {
+      return this.default.sendFeedback(channel, number, pos);
+    }
+    colour(id, index) {
+      return this.default.colour(id, index);
+    }
+    lamp(id, level2) {
+      return this.default.lamp(id, level2);
+    }
+    text(id, lines, opts) {
+      return this.default.text(id, lines, opts);
+    }
+    screen(lines, opts) {
+      return this.default.screen(lines, opts);
+    }
+    /** Resend every device's control values. */
+    refresh() {
+      for (const d of this._order) d.refresh();
+    }
+    /** Feed a message: to the device named in meta ({ device: id | Device }), else the default. */
+    handleMessage(bytes, meta) {
+      const dev = meta && meta.device && this.device(meta.device) || this.default;
+      return dev.handleMessage(bytes);
+    }
+    /** System exclusive messages go to onSysex listeners (bytes, device), not to the value model. */
+    handleSysex(bytes, device = this.default) {
+      for (const fn of this._sysexListeners) fn(bytes, device);
+      return { type: "sysex", length: bytes.length, device: device && device.id };
     }
     onSysex(fn) {
       this._sysexListeners.add(fn);
       return () => this._sysexListeners.delete(fn);
     }
-    /** Called after every attachTransport (ports opened or changed). */
+    /** Every event from every device (ev.device says which). */
+    onEvent(fn) {
+      this._listeners.add(fn);
+      return () => this._listeners.delete(fn);
+    }
+    /** Called after the default device's ports opened or changed (legacy; device.onTransport for others). */
     onTransport(fn) {
       this._transportListeners.add(fn);
       return () => this._transportListeners.delete(fn);
     }
-    /** Called whenever a control is registered with a label. */
+    /** Called whenever a control on the default device is registered with a label. */
     onLabels(fn) {
       this._labelListeners.add(fn);
       return () => this._labelListeners.delete(fn);
     }
-    snapshot() {
-      return this.state.snapshot();
+    _emit(ev, device) {
+      this.lastEvent = ev;
+      if (this._logging) console.log(`[midi${this._order.length > 1 ? " " + device.id : ""}]`, describeEvent(ev));
+      for (const fn of this._listeners) fn(ev);
     }
-    restore(snap) {
-      return this.state.restore(snap);
+    _labels(device) {
+      if (device !== this.default) return;
+      for (const l of this._labelListeners) {
+        try {
+          l();
+        } catch (e) {
+        }
+      }
     }
-    onEvent(fn) {
-      return this.state.onEvent(fn);
-    }
-    get last() {
-      return this.state.lastEvent;
+    _transportChanged(device) {
+      if (this.onInputsChanged) this.onInputsChanged(this.inputs);
+      if (device !== this.default) return;
+      for (const fn of this._transportListeners) {
+        try {
+          fn(device.transport);
+        } catch (e) {
+        }
+      }
     }
     learn(on = true) {
       this._logging = !!on;
       console.log(`[midi] learn ${this._logging ? "on" : "off"}`);
       return this._logging;
     }
-    /** Echo a control's 0..1 position to the device as the same CC (display feedback). */
-    sendFeedback(channel, number, pos) {
-      if (!this.opts.feedback || !this.transport || !this.transport.send) return;
-      const shown = Math.min(Math.max(pos, 0), 1);
-      const msg = [176 | (channel || 1) - 1, number & 127, Math.round(shown * 127) & 127];
-      try {
-        this.transport.send(msg);
-      } catch (e) {
-      }
-    }
-    /** Resend every control value to the device display. */
-    refresh() {
-      for (const p of this.state.positions()) this.sendFeedback(p.channel, p.number, p.pos);
-    }
-    /** Called by an adapter once ports are open (and again when they change). */
+    /** A legacy single-port adapter attaches to the default device. */
     attachTransport(transport) {
-      this.transport = transport;
-      this.inputs = transport.inputs || [];
-      this.outputs = transport.outputs || [];
-      if (this.onInputsChanged) this.onInputsChanged(this.inputs);
-      this.refresh();
-      for (const fn of this._transportListeners) {
+      this.default.attachTransport(transport);
+    }
+    /** Release every device (DAW modes off) and close their ports. */
+    close() {
+      for (const d of this._order) d.close();
+    }
+  }
+  const KORG = 66;
+  const NANO_KONTROL2 = [19, 1];
+  const INQUIRY = [240, 126, 127, 6, 1, 247];
+  const SCENE_BYTES = 339;
+  const GLOBAL_CHANNEL = 0;
+  const LED_MODE = 2;
+  const INTERNAL = 0;
+  const EXTERNAL = 1;
+  function channelOf(frame) {
+    if (!frame || frame.length < 8 || frame[0] !== 240 || frame[1] !== 126) return null;
+    if (frame[3] !== 6 || frame[4] !== 2 || frame[5] !== KORG || frame[6] !== NANO_KONTROL2[0] || frame[7] !== NANO_KONTROL2[1]) return null;
+    return frame[2] & 15;
+  }
+  const head = (channel) => [240, KORG, 64 | channel & 15, 0, 1, 19, 0, 127, 127, 2, 3, 5, 64];
+  function sceneRequest(channel) {
+    return [240, KORG, 64 | channel & 15, 0, 1, 19, 0, 31, 16, 0, 247];
+  }
+  function pack(data) {
+    const out = [];
+    for (let i = 0; i < data.length; i += 7) {
+      const group = data.slice(i, i + 7);
+      out.push(group.reduce((top, byte, j) => top | byte >> 7 << j, 0));
+      for (const byte of group) out.push(byte & 127);
+    }
+    return out;
+  }
+  function unpack(wire) {
+    const out = [];
+    for (let i = 0; i < wire.length; i += 8) {
+      const top = wire[i];
+      for (let j = 1; j < 8 && i + j < wire.length; j++) out.push(wire[i + j] & 127 | (top >> j - 1 & 1) << 7);
+    }
+    return out;
+  }
+  const packedLength = (len) => len + Math.ceil(len / 7);
+  function sceneIn(channel, frame) {
+    const h = head(channel);
+    if (!frame || frame.length !== h.length + packedLength(SCENE_BYTES) + 1 || frame[frame.length - 1] !== 247) return null;
+    for (let i = 0; i < h.length; i++) if (frame[i] !== h[i]) return null;
+    const scene = unpack(frame.slice(h.length, frame.length - 1));
+    return scene.length === SCENE_BYTES ? scene : null;
+  }
+  function sceneDump(channel, scene) {
+    if (!scene || scene.length !== SCENE_BYTES) throw new Error(`nano: a scene is ${SCENE_BYTES} bytes`);
+    return [...head(channel), ...pack(scene), 247];
+  }
+  function ackIn(channel, frame) {
+    const h = [240, KORG, 64 | channel & 15, 0, 1, 19, 0, 95];
+    if (!frame || frame.length !== 11 || frame[9] !== 0 || frame[10] !== 247) return null;
+    for (let i = 0; i < h.length; i++) if (frame[i] !== h[i]) return null;
+    return frame[8] === 35 ? true : frame[8] === 36 ? false : null;
+  }
+  const REPLY_MS = 1500;
+  function nanoTools(controller, device) {
+    const st = { channel: null, taken: false, restore: null, step: null, listeners: /* @__PURE__ */ new Set() };
+    device.nano = st;
+    let timer = null;
+    const say = (what) => console.warn(`[midi ${device.id}] ${what}`);
+    const done = (taken, why) => {
+      st.step = "done";
+      st.taken = taken;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (why) say(why);
+      if (taken) device.refresh();
+      for (const fn of st.listeners) {
         try {
-          fn(transport);
+          fn(st);
         } catch (e) {
         }
       }
-    }
-    close() {
-      this._unlisten();
-      if (this.transport && this.transport.close) this.transport.close();
-      this.transport = null;
-    }
+    };
+    const expect = (step) => {
+      st.step = step;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => done(false, `no answer to the ${step === "inquiry" ? "device inquiry" : step === "scene" ? "scene request" : "scene"}; its buttons light only while held`), REPLY_MS);
+    };
+    device.onTransport((t) => {
+      if (!t || !t.sysex) {
+        say("no sysex access: its buttons light only while held");
+        return;
+      }
+      st.channel = null;
+      st.taken = false;
+      expect("inquiry");
+      device.send(INQUIRY);
+    });
+    controller.onSysex((bytes, dev) => {
+      if (dev !== device) return;
+      if (st.step === "inquiry") {
+        const c = channelOf(bytes);
+        if (c === null) return;
+        st.channel = c;
+        expect("scene");
+        device.send(sceneRequest(c));
+      } else if (st.step === "scene") {
+        const scene = sceneIn(st.channel, bytes);
+        if (!scene) return;
+        if (scene[GLOBAL_CHANNEL] !== st.channel) return done(false, `its scene reads channel ${scene[GLOBAL_CHANNEL] + 1} where it answered on ${st.channel + 1}`);
+        if (scene[LED_MODE] === EXTERNAL) return done(true);
+        st.restore = scene.slice();
+        st.restore[LED_MODE] = INTERNAL;
+        const flipped = scene.slice();
+        flipped[LED_MODE] = EXTERNAL;
+        expect("ack");
+        device.send(sceneDump(st.channel, flipped));
+      } else if (st.step === "ack") {
+        const ok = ackIn(st.channel, bytes);
+        if (ok === null) return;
+        done(ok, ok ? null : "the surface refused the scene; its buttons light only while held");
+      }
+    });
+    device.profile.release = () => st.restore && st.channel !== null ? [sceneDump(st.channel, st.restore)] : [];
+    st.onReady = (fn) => {
+      st.listeners.add(fn);
+      return () => st.listeners.delete(fn);
+    };
+    return st;
   }
+  const palette = [
+    "#616161",
+    "#b3b3b3",
+    "#dddddd",
+    "#ffffff",
+    "#ffb3b3",
+    "#ff6161",
+    "#dd6161",
+    "#b36161",
+    // 0..7
+    "#fff3d5",
+    "#ffb361",
+    "#dd8c61",
+    "#b37661",
+    "#ffeea1",
+    "#ffff61",
+    "#dddd61",
+    "#b3b361",
+    // 8..15
+    "#ddffa1",
+    "#c2ff61",
+    "#a1dd61",
+    "#81b361",
+    "#c2ffb3",
+    "#61ff61",
+    "#61dd61",
+    "#61b361",
+    // 16..23
+    "#c2ffc2",
+    "#61ff8c",
+    "#61dd76",
+    "#61b36b",
+    "#c2ffcc",
+    "#61ffcc",
+    "#61dda1",
+    "#61b381",
+    // 24..31
+    "#c2fff3",
+    "#61ffe9",
+    "#61ddc2",
+    "#61b396",
+    "#c2f3ff",
+    "#61eeff",
+    "#61c7dd",
+    "#61a1b3",
+    // 32..39
+    "#c2ddff",
+    "#61c7ff",
+    "#61a1dd",
+    "#6181b3",
+    "#a18cff",
+    "#6161ff",
+    "#6161dd",
+    "#6161b3",
+    // 40..47
+    "#ccb3ff",
+    "#a161ff",
+    "#8161dd",
+    "#7661b3",
+    "#ffb3ff",
+    "#ff61ff",
+    "#dd61dd",
+    "#b361b3",
+    // 48..55
+    "#ffb3d5",
+    "#ff61c2",
+    "#dd61a1",
+    "#b3618c",
+    "#ff7661",
+    "#e9b361",
+    "#ddc261",
+    "#a1a161",
+    // 56..63
+    "#61b361",
+    "#61b38c",
+    "#618cd5",
+    "#6161ff",
+    "#61b3b3",
+    "#8c61f3",
+    "#ccb3c2",
+    "#8c7681",
+    // 64..71
+    "#ff6161",
+    "#f3ffa1",
+    "#eefc61",
+    "#ccff61",
+    "#76dd61",
+    "#61ffcc",
+    "#61e9ff",
+    "#61a1ff",
+    // 72..79
+    "#8c61ff",
+    "#cc61fc",
+    "#ee8cdd",
+    "#a17661",
+    "#ffa161",
+    "#ddf961",
+    "#d5ff8c",
+    "#61ff61",
+    // 80..87
+    "#b3ffa1",
+    "#ccfcd5",
+    "#b3fff6",
+    "#cce4ff",
+    "#a1c2f6",
+    "#d5c2f9",
+    "#f98cff",
+    "#ff61cc",
+    // 88..95
+    "#ffc261",
+    "#f3ee61",
+    "#e4ff61",
+    "#ddcc61",
+    "#b3a161",
+    "#61ba76",
+    "#76c28c",
+    "#8181a1",
+    // 96..103
+    "#818ccc",
+    "#ccaa81",
+    "#dd6161",
+    "#f9b3a1",
+    "#f9ba76",
+    "#fff38c",
+    "#e9f9a1",
+    "#d5ee76",
+    // 104..111
+    "#8181a1",
+    "#f9f9d5",
+    "#ddfce4",
+    "#e9e9ff",
+    "#e4d5ff",
+    "#b3b3b3",
+    "#d5d5d5",
+    "#f9ffff",
+    // 112..119
+    "#e96161",
+    "#aa6161",
+    "#81f661",
+    "#61b361",
+    "#f3ee61",
+    "#b3a161",
+    "#eec261",
+    "#c27661"
+    // 120..127
+  ];
+  const families = {
+    red: 4,
+    orange: 8,
+    yellow: 12,
+    lime: 16,
+    green: 20,
+    spring: 24,
+    turquoise: 28,
+    cyan: 32,
+    sky: 36,
+    blue: 40,
+    indigo: 44,
+    purple: 48,
+    magenta: 52,
+    pink: 56
+  };
+  const LEVEL = { light: 0, full: 1, mid: 2, dim: 3 };
+  const OFF = 0;
+  const WHITE = 3;
+  function hue(family2, lvl = LEVEL.full) {
+    const base = typeof family2 === "string" ? families[family2] : family2;
+    if (base === void 0 || base < 4 || base > 56 || base % 4) throw new Error(`palette.hue: unknown family ${family2}`);
+    return base + Math.max(0, Math.min(3, lvl | 0));
+  }
+  function level(index) {
+    return index >= 4 && index < 60 ? index % 4 : null;
+  }
+  function family(index) {
+    return index >= 4 && index < 60 ? [0, 1, 2, 3].map((l) => index - index % 4 + l) : null;
+  }
+  const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const rgbs = palette.map(rgbOf);
+  function nearest(hex) {
+    const [r, g, b] = rgbOf(hex.startsWith("#") ? hex : "#" + hex);
+    if (r + g + b === 0) return OFF;
+    let best = 1, bestD = Infinity;
+    for (let i = 1; i < 128; i++) {
+      const [pr, pg, pb] = rgbs[i];
+      const d = (pr - r) ** 2 + (pg - g) ** 2 + (pb - b) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+  const ableton = { off: 0, white: 3, whiteHalf: 1, green: 21, greenHalf: 27, red: 5, redHalf: 7, blue: 41, blueHalf: 43, orange: 96, orangeHalf: 83, yellow: 97, purple: 53, turquoise: 39, darkBlue: 47 };
+  const palette$1 = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
+    __proto__: null,
+    LEVEL,
+    OFF,
+    WHITE,
+    ableton,
+    families,
+    family,
+    hue,
+    level,
+    nearest,
+    palette
+  }, Symbol.toStringTag, { value: "Module" }));
   const matcher = (filter) => (name) => {
     if (!filter) return true;
     if (filter instanceof RegExp) return filter.test(name);
@@ -505,8 +1458,6 @@
   async function connectWebMidi(controller, options = {}) {
     const opts = Object.assign({
       inputFilter: null,
-      // Feedback only to the profiled device by default. Sending to everything would reach
-      // loopback ports such as the IAC bus, and the echo would feed back into the controller.
       outputFilter: controller.profile && controller.profile.match || null,
       sysex: false,
       log: true
@@ -536,39 +1487,59 @@
         return controller;
       }
     }
-    const matchIn = matcher(opts.inputFilter);
-    const matchOut = matcher(opts.outputFilter);
-    let inputs = [];
-    let outputs = [];
+    const wired = [];
     let lastKey = null;
+    const plan = () => {
+      const ins = [...access.inputs.values()];
+      const outs = [...access.outputs.values()];
+      const claimedIn = /* @__PURE__ */ new Set();
+      const claimedOut = /* @__PURE__ */ new Set();
+      const devices = [...controller._order.filter((d) => d !== controller.default), controller.default];
+      return devices.map((dev) => {
+        const isDefault = dev === controller.default;
+        const m = isDefault ? matcher(opts.inputFilter) : matcher(dev.match);
+        const mo = isDefault ? matcher(opts.outputFilter) : matcher(dev.match);
+        const feedback = controller.opts.feedback && dev.opts.feedback !== false;
+        const inputs = ins.filter((i) => !claimedIn.has(i.id) && m(i.name));
+        const outputs = feedback ? outs.filter((o) => !claimedOut.has(o.id) && mo(o.name)) : [];
+        for (const i of inputs) claimedIn.add(i.id);
+        for (const o of outputs) claimedOut.add(o.id);
+        return { dev, inputs, outputs };
+      });
+    };
     const attach = () => {
-      const foundIn = [...access.inputs.values()].filter((i) => matchIn(i.name));
-      const foundOut = controller.opts.feedback ? [...access.outputs.values()].filter((o) => matchOut(o.name)) : [];
-      const key2 = foundIn.map((i) => i.id).join("|") + "#" + foundOut.map((o) => o.id).join("|");
+      const p = plan();
+      const key2 = p.map(({ dev, inputs, outputs }) => `${dev.id}:${inputs.map((i) => i.id).join("|")}#${outputs.map((o) => o.id).join("|")}`).join(";");
       if (key2 === lastKey) return;
       lastKey = key2;
-      for (const input of inputs) input.onmidimessage = null;
-      inputs = foundIn;
-      outputs = foundOut;
-      for (const input of inputs) input.onmidimessage = (msg) => controller.handleMessage(msg.data);
-      const transport = {
-        name: "web-midi",
-        sysex: !!opts.sysex,
-        access,
-        inputs: inputs.map((i) => i.name),
-        outputs: outputs.map((o) => o.name),
-        send: (bytes) => {
-          for (const o of outputs) o.send(bytes);
-        },
-        close: () => {
-          for (const input of inputs) input.onmidimessage = null;
-          access.onstatechange = null;
+      for (const input of wired) input.onmidimessage = null;
+      wired.length = 0;
+      for (const { dev, inputs, outputs } of p) {
+        for (const input of inputs) {
+          input.onmidimessage = (msg) => dev.handleMessage(msg.data);
+          wired.push(input);
         }
-      };
-      if (opts.log) {
-        console.log(`[midi] listening on: ${transport.inputs.join(", ") || "(no inputs)"}` + (controller.opts.feedback ? `; feedback to: ${transport.outputs.join(", ") || "(no outputs)"}` : ""));
+        const transport = {
+          name: "web-midi",
+          sysex: !!opts.sysex,
+          access,
+          inputs: inputs.map((i) => i.name),
+          outputs: outputs.map((o) => o.name),
+          // `at` is a DOMHighResTimeStamp: Web MIDI holds the message until then (paced feedback)
+          send: (bytes, at) => {
+            for (const o of outputs) at ? o.send(bytes, at) : o.send(bytes);
+          },
+          close: () => {
+            for (const input of inputs) input.onmidimessage = null;
+            access.onstatechange = null;
+          }
+        };
+        if (opts.log) {
+          const who = controller._order.length > 1 ? ` ${dev.id}` : "";
+          console.log(`[midi${who}] listening on: ${transport.inputs.join(", ") || "(no inputs)"}` + (controller.opts.feedback ? `; feedback to: ${transport.outputs.join(", ") || "(no outputs)"}` : ""));
+        }
+        dev.attachTransport(transport);
       }
-      controller.attachTransport(transport);
     };
     attach();
     access.onstatechange = attach;
@@ -580,8 +1551,11 @@
       inputs: [name],
       outputs: [name],
       sent: [],
-      send: (bytes) => {
+      at: [],
+      // the timestamp each frame was scheduled for (undefined = now)
+      send: (bytes, at) => {
         transport.sent.push(Array.from(bytes));
+        transport.at.push(at);
       },
       close: () => {
       }
@@ -1179,6 +2153,11 @@
     const _hydra = hydra || (typeof window !== "undefined" ? window.hydraSynth : null);
     if (_hydra && _hydra.synth) _hydra.synth.midi = midi;
     if (opts.makeGlobal && typeof window !== "undefined") window.midi = midi;
+    for (const d of opts.devices || []) {
+      const { profile: p, ...o } = d && d.profile ? d : { profile: d };
+      midi.add(p, o);
+    }
+    for (const d of midi.devices.values()) if (d.profile.id === "nano") nanoTools(midi, d);
     midi.ec4 = ec4Tools(midi);
     midi.ready = connectWebMidi(midi, { inputFilter: opts.inputFilter, outputFilter: opts.outputFilter, sysex: opts.sysex });
     _midi = midi;
@@ -1189,6 +2168,7 @@
   }
   exports2.CURVES = CURVES;
   exports2.Controller = Controller;
+  exports2.Device = Device;
   exports2.Ec4Image = Ec4Image;
   exports2.Ec4Labels = Ec4Labels;
   exports2.MODES = MODES$1;
@@ -1205,11 +2185,16 @@
   exports2.install = install;
   exports2.labelsFromControls = labelsFromControls;
   exports2.namesBytes = namesBytes;
+  exports2.nano = nano;
+  exports2.nanoTools = nanoTools;
+  exports2.palette = palette$1;
   exports2.parm = parm;
   exports2.parseDump = parseDump;
   exports2.profiles = profiles;
   exports2.screenBytes = screenBytes;
   exports2.uninstall = uninstall;
+  exports2.xl3 = xl3;
+  exports2.xl3daw = xl3daw;
   Object.defineProperty(exports2, Symbol.toStringTag, { value: "Module" });
 }));
 //# sourceMappingURL=index.umd.js.map

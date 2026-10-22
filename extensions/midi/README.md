@@ -52,6 +52,20 @@ DAW port pair for `xl3daw`, its MIDI pair for `xl3`); the default device takes w
 Feedback is paced per device (`profile.pace`, 20 ms on the XL3, which drops a burst) and a
 control's value, colour or text frames coalesce while they wait.
 
+### One knob on two surfaces: link
+
+`alias` is one value on two knobs of the same surface. `link` is one value on two surfaces: a
+control on a second device that is another home of a knob registered elsewhere, two-way. Range,
+curve, wrap and steps come from the source; label, colour and pickup are the second device's.
+
+```javascript
+const gain = midi.cc([1, 1], { min: 0.8, max: 1.25, init: 1, curve: 'log', steps: 200, fine: 10 })   // the EC4
+const xl = midi.device('xl3daw')
+const f = xl.link([4, 1], gain, { label: 'GAIN' })   // fader 1: moving it sets gain; gain moving (knob, set, patch) is shown here
+f.relink(zoom)                                       // the same fader for another knob (a focus button): it lets go and catches the new value
+f.unlink()
+```
+
 ### Bounded controls: pickup
 
 A relative encoder's value lives in the browser and never jumps. A pot or fader has a position

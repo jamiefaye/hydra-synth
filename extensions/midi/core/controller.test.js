@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Controller } from './controller.js'
-import { ec4, generic, xl3, resolveControl } from './profiles.js'
+import { ec4, generic, xl3, xl3daw, resolveControl } from './profiles.js'
 import { connectVirtual } from '../adapters/virtual.js'
 
 const cc = (ch, n, v) => [0xB0 | (ch - 1), n, v]
@@ -146,4 +146,35 @@ test('xl3 profile: rows are groups, cc by column, and locate is the inverse', ()
   assert.equal(xl3.locate(13, 2), null)
   assert.throws(() => xl3.push(1, 1), /no encoder push/)
   assert.ok(xl3.match.test('LCXL3 1 MIDI Out') && !xl3.match.test('LCXL3 1 DAW Out'))
+})
+
+test('link: a fader on one device is a second home of a knob on another, pickup and all', () => {
+  const c = new Controller({ profile: ec4 })
+  const xl = c.add(xl3daw)
+  const gain = c.cc([1, 1], { min: 0.8, max: 1.25, init: 1, curve: 'log', steps: 200, fine: 10 })
+  const fader = xl.link([4, 1], gain, { label: 'GNA' })
+  assert.equal(fader(), 1)
+  assert.deepEqual([fader.config.min, fader.config.max, fader.config.curve, fader.config.pickup, fader.config.fine], [0.8, 1.25, 'log', 'soft', 0])
+  // the fader stands at the top: not caught, nothing moves
+  xl.handleMessage([0xBF, 5, 127]); assert.equal(gain(), 1); assert.equal(fader.caught, false)
+  // it crosses the value: caught, and the knob follows the fader from here on
+  xl.handleMessage([0xBF, 5, 60]); assert.equal(fader.caught, true); assert.equal(gain().toFixed(4), (0.8 * Math.pow(1.25 / 0.8, 60 / 127)).toFixed(4))
+  xl.handleMessage([0xBF, 5, 0]); assert.equal(gain(), 0.8)
+  // the knob moves on its own surface (and by set): the fader shows it and has to catch it again
+  c.handleMessage(cc(1, 0, 65)); assert.equal(fader(), gain()); assert.equal(fader.caught, false)
+  gain.set(1.2); assert.equal(fader(), 1.2)
+  xl.handleMessage([0xBF, 5, 100]); assert.equal(gain(), 1.2); assert.equal(fader.caught, false)   // came up from 0 and is still below 1.2: waiting
+  // an endless encoder as a second home: a detent is a detent of the source's steps
+  const enc = xl.link([1, 1], gain)
+  const posBefore = gain.pos
+  xl.handleMessage([0xBF, 77, 65]); assert.ok(gain.pos > posBefore && gain.pos - posBefore <= 1 / 200 + 1e-9); assert.equal((gain.pos * 200).toFixed(6), '182.000000'); assert.equal(enc(), gain())   // snap: the first detent lands on the source's grid
+  assert.equal(Math.round((gain.pos - fader.pos) * 1e9), 0)
+  const gainThen = gain()
+  // relink: the same fader for another knob (a focus button); it lets go and catches the new value
+  const rot = c.cc([1, 3], { min: 0, max: 360, init: 90, wrap: true, steps: 360 })
+  fader.relink(rot)
+  assert.equal(fader(), 90); assert.equal(fader.caught, false); assert.equal(fader.source, rot)
+  xl.handleMessage([0xBF, 5, 127]); xl.handleMessage([0xBF, 5, 0]); assert.equal(rot(), 0); assert.equal(gain(), gainThen)
+  fader.unlink(); xl.handleMessage([0xBF, 5, 64]); assert.equal(rot(), 0)
+  assert.throws(() => xl.link([4, 2], () => 1), /control from cc/)
 })
