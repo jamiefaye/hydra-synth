@@ -12,6 +12,8 @@ import { OutputWgsl } from './wgsl/outputWgsl.js'
 
 // Extension-specific imports
 import { Deglobalize } from './Deglobalize.js'
+import { makeWait, any, all } from './sequence-waits.js'
+import { createPlay } from '../play/play.js'
 
 // We need these from hydra-synth for initialization
 import Output from '../../src/output.js'
@@ -136,6 +138,12 @@ export async function createHydra({
 
   ArrayUtils.init()
 
+  // Time series played into a sketch (extensions/play/play.js), on Hydra's clock. The sketch's names:
+  // series, param, play, cue; any and all join waits for yield. Alt+digit presses a cue.
+  const playLib = hydra.playLib = createPlay({ now: () => hydra.synth.time, warn: (...a) => console.warn('[hydra]', ...a) })
+  Object.assign(hydra.synth, { series: playLib.series, param: playLib.param, play: playLib.play, cue: playLib.cue, any, all })
+  hydra._detachCueKeys = playLib.attachKeys(typeof document !== 'undefined' ? document : null)
+
   // Determine precision
   const precisionOptions = ['lowp', 'mediump', 'highp']
   if (precision && precisionOptions.includes(precision.toLowerCase())) {
@@ -250,12 +258,14 @@ export async function createHydra({
    */
   hydra.synth.halt = hydra.halt = function() {
     delete hydra.generatorFunction
-    hydra.generatorFunctionTimer = -1
+    hydra._wait = null
     hydra._stepping = false
+    playLib.stopAll()   // players too: the picture stays as it is. Cues stay, so a key can start things again
   }
 
   hydra.synth.hush = hydra.hush = function() {
     hydra.halt()
+    playLib.reset()
     hydra.s.forEach(source => source.clear && source.clear())
     hydra.o.forEach(output => {
       if (output.clearSprites) output.clearSprites()
@@ -415,7 +425,7 @@ export async function createHydra({
 
   // Generator function state for yield support
   hydra.generatorFunction = null
-  hydra.generatorFunctionTimer = -1
+  hydra._wait = null   // what the sequence is waiting on (sequence-waits.js); null when nothing is pending
   hydra.makeGlobal = makeGlobal
 
   /**
@@ -536,16 +546,20 @@ export async function createHydra({
     values.push(h)
 
     hydra._stepping = false
+    playLib.reset()   // a new eval replaces the sequence, and with it what was playing and the cues
     try {
-      const fn = new GeneratorFunction(...keys, code)
+      // The sketch runs in a block of its own, so a `let`, `const` or `class` of the sketch's may use a name
+      // the synth also has (cue, play, all, ...): it shadows it instead of failing to compile. The brace sits
+      // on the sketch's first line, so error line numbers are unchanged.
+      const fn = new GeneratorFunction(...keys, '{' + code + '\n}')
       hydra.generatorFunction = fn(...values)
     } catch (err) {
       console.error('[hydra] Error compiling generator function:', err)
-      hydra.generatorFunctionTimer = -1
+      hydra._wait = null
       throw err
     }
 
-    hydra.generatorFunctionTimer = -1
+    hydra._wait = null
 
     // An async generator's next() is a promise: the sketch has run (to its first yield, or to the
     // end) when it settles, and a throw in the sketch rejects it, stack and all
@@ -564,44 +578,47 @@ export async function createHydra({
   hydra.sketchLine = (err) => sketchLine(err, hydra.lastCode)
 
   /**
-   * Called from tick() to step the generator if a yield timer has elapsed.
+   * Called from tick(): step the sequence when what it yielded says it may go on. What ended the
+   * wait goes back into the sketch as the yield's value.
    */
   hydra.generatorTick = function() {
-    if (!hydra.generatorFunction || hydra.generatorFunctionTimer === -1) return
-    if (hydra.synth.time < hydra.generatorFunctionTimer) return
-
     const f = hydra.generatorFunction
-    if (!f) {
-      hydra.generatorFunctionTimer = -1
-      return
-    }
+    const wait = hydra._wait
+    if (!f || !wait) return
     // one step at a time: no next() while the last one's promise is pending (an await in the sketch)
     if (hydra._stepping) return
+    const why = wait.ready(hydra.synth.time)
+    if (!why) return
+
+    hydra._wait = null
     hydra._stepping = true
-    f.next().then(reply => {
+    f.next(why).then(reply => {
       hydra._stepping = false
       if (hydra.generatorFunction === f) hydra._planNext(reply)
     }, err => {
       hydra._stepping = false
       const line = sketchLine(err, hydra.lastCode)
       console.error('[hydra] Error in the sketch after a yield' + (line ? ` (line ${line})` : '') + ':', err)
-      if (hydra.generatorFunction === f) { hydra.generatorFunctionTimer = -1; delete hydra.generatorFunction }
+      if (hydra.generatorFunction === f) { hydra._wait = null; delete hydra.generatorFunction }
     })
   }
 
   /**
-   * Plan the next generator step based on yield value (wait time in seconds).
+   * Plan the next step from what the sketch yielded: seconds, a test function, or anything with
+   * ready() (see sequence-waits.js).
    */
   hydra._planNext = function(reply) {
     if (!reply) return
 
     if (!reply.done) {
-      let waitTime = reply.value
-      if (waitTime === undefined) {
-        waitTime = 0.010
-      }
-      hydra.generatorFunctionTimer = hydra.synth.time + waitTime
+      let warned = false
+      hydra._wait = makeWait(reply.value, hydra.synth.time, (message, err) => {
+        if (warned) return
+        warned = true
+        console.warn('[hydra] ' + message, err || '')
+      })
     } else {
+      hydra._wait = null
       delete hydra.generatorFunction
     }
   }
@@ -651,7 +668,8 @@ export async function createHydra({
       hydra.synth.a.destroy()
     }
     delete hydra.generatorFunction
-    hydra.generatorFunctionTimer = -1
+    hydra._wait = null
+    if (hydra._detachCueKeys) hydra._detachCueKeys()
   }
 
   // Audio detection
@@ -706,7 +724,10 @@ function createTick(hydra) {
       window.time = hydra.synth.time
     }
 
-    // Step generator function if yield timer elapsed
+    // Players first, so a sequence waiting on one goes on in the frame it ends
+    hydra.playLib.tick()
+
+    // Step the sketch's sequence if what it yielded is ready
     if (hydra.generatorTick) hydra.generatorTick()
 
     if (hydra.synth.update) hydra.synth.update(dt)
@@ -719,6 +740,7 @@ function createTick(hydra) {
       // WebGPU render: tell the presenter whether to tile all outputs or show one
       hydra.wgslHydra.showQuad = !!hydra.isRenderingAll
       hydra.wgslHydra.outChannel = hydra.output ? hydra.output.chanNum : 0
+      hydra.wgslHydra.bpm = hydra.synth.bpm
       hydra.wgslHydra.animate(hydra.synth.time, hydra.synth.mouse, hydra.synth.resolution, hydra.isRenderingAll)
     } else {
       // WebGL render: every ring steps first, so outputs read each other at the same frame (see Output.advance)

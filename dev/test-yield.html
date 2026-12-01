@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hydra yield test</title>
+    <style>
+      body { margin: 0; background: #222; color: white; font-family: monospace; font-size: 12px; }
+      canvas { width: 320px; height: 180px; display: block; }
+      #status { white-space: pre; padding: 4px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c" width="320" height="180"></canvas>
+    <div id="status">Loading...</div>
+    <script type="module">
+      // What a sketch's top-level yield means (extensions/vertex/sequence-waits.js, read by generatorTick in
+      // createHydra.js): seconds, a test function, anything with ready(); what ended the wait comes back as the
+      // yield's value; a value nobody knows carries on; a new eval or halt() ends a waiting sequence.
+      // Frames are stepped by hand, 16 ms of Hydra time each. Results go to the console as YIELD-TEST ... and
+      // to the title so a headless run can read them.
+      const status = document.getElementById('status')
+      const canvas = document.getElementById('c')
+      const say = (t) => { status.textContent = t; console.log('YIELD-TEST', t); document.title = t.split('\n')[0] }
+      try {
+        const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
+        const hydra = await createHydra({ canvas, width: 320, height: 180, detectAudio: false, makeGlobal: true, numOutputs: 4, autoLoop: false })
+        window.__hydra = hydra
+        const yieldNow = () => new Promise(resolve => { const ch = new MessageChannel(); ch.port1.onmessage = () => resolve(); ch.port2.postMessage(0) })
+        const frames = async (n) => { for (let i = 0; i < n; i++) { hydra.tick(16); await yieldNow(); await yieldNow() } }
+        const lines = []; let ok = true
+        const check = (label, got, want) => { const g = JSON.stringify(got), w = JSON.stringify(want); const good = g === w; if (!good) ok = false; lines.push(`  ${label.padEnd(44)} ${g}${good ? '' : '  <-- want ' + w}`) }
+        const warns = []
+        const origWarn = console.warn; console.warn = (...a) => { warns.push(a.join(' ')); origWarn(...a) }
+        const start = async (code) => { window.L = []; warns.length = 0; await hydra.eval(code) }
+        const near = (x) => Math.round(x * 100) / 100
+
+        lines.push('1. a number is seconds; the yield hands back what passed')
+        await start(`solid(1,0,0).out(o0); L.push('a'); const e = yield 0.1; L.push('b', Math.round(e * 100) / 100)`)
+        await frames(5); check('after 5 frames (0.08 s)', window.L, ['a'])
+        await frames(3); check('after 8 frames (0.128 s)', window.L, ['a', 'b', 0.11])
+
+        lines.push('2. a bare yield is a moment')
+        await start(`L.push(1); yield; L.push(2); yield; L.push(3)`)
+        await frames(1); check('one frame', window.L, [1, 2])
+        await frames(1); check('two frames', window.L, [1, 2, 3])
+
+        lines.push('3. a function is asked each frame; its answer comes back')
+        window.go = false
+        await start(`const why = yield (elapsed) => window.go && 'went'; L.push(why)`)
+        await frames(10); check('not yet', window.L, [])
+        window.go = true
+        await frames(1); check('after go', window.L, ['went'])
+
+        lines.push('4. anything with ready(time, elapsed) is a wait')
+        await start(`const cue = { ready (time, elapsed) { return elapsed >= 0.05 && { cue: 1 } } }; const why = yield cue; L.push(why)`)
+        await frames(3); check('at 0.048 s', window.L, [])
+        await frames(1); check('at 0.064 s', window.L, [{ cue: 1 }])
+
+        lines.push('5. a value nobody knows carries on, saying so once')
+        await start(`yield 'two seconds'; L.push('on'); yield [1, 2]; L.push('and on')`)
+        await frames(2); check('went on', window.L, ['on', 'and on'])
+        check('warnings', warns.filter(w => w.includes('is not a wait')).length, 2)
+
+        lines.push('6. a test that throws carries on')
+        await start(`yield () => { throw new Error('boom') }; L.push('still here')`)
+        await frames(1); check('went on', window.L, ['still here'])
+        check('warnings', warns.filter(w => w.includes('threw')).length, 1)
+
+        lines.push('7. a new eval replaces a waiting sequence; halt() ends one')
+        await start(`yield Infinity; L.push('never')`)
+        await frames(5)
+        await hydra.eval(`L.push('new'); yield 0.03; L.push('new 2')`)
+        await frames(3); check('new eval', window.L, ['new', 'new 2'])
+        await start(`yield 0.03; L.push('never')`)
+        hydra.halt(); await frames(5); check('halt', window.L, [])
+        await start(`L.push('x'); halt(); yield 0.01; L.push('never')`)
+        await frames(5); check('halt() from the sketch', window.L, ['x'])
+
+        lines.push("8. yield* runs a section inline; a generator of the sketch's own is left alone")
+        await start(`function* part (n) { L.push('in ' + n); const e = yield 0.03; L.push('out ' + n); return n * 2 }
+          const r = yield* part(1); L.push(r); yield* part(2)
+          function* mine () { yield 'p'; yield 'q' }
+          L.push([...mine()].join(''))`)
+        await frames(1); check('first section waiting', window.L, ['in 1'])
+        await frames(5); check('all', window.L, ['in 1', 'out 1', 2, 'in 2', 'out 2', 'pq'])
+        check('no warnings', warns.length, 0)
+
+        lines.push('9. an await in the sketch holds the step until it settles')
+        await start(`L.push('s'); yield 0.01; const got = await new Promise(r => setTimeout(() => r('late'), 60)); L.push(got); yield 0.01; L.push('z')`)
+        await frames(4); check('pending', window.L, ['s'])
+        await new Promise(r => setTimeout(r, 120)); await frames(3); check('settled', window.L, ['s', 'late', 'z'])
+
+        lines.push('10. play: a series into a param, the sequence waiting on the player')
+        await start(`const wob = series([0, 10, 0.05, 20, 0.05, 30]); const f = param(1); window.f = f
+          L.push(f()); const p = yield play(wob, f); L.push(f(), p.done)`)
+        check('at once', [window.L, window.f()], [[1], 10])
+        await frames(4); check('at 0.064 s', [window.L, window.f()], [[1], 20])
+        await frames(3); check('at 0.112 s', [window.L, window.f()], [[1, 30, true], 30])
+
+        lines.push('11. a series as its own value, looping, in a parameter position')
+        await start(`const turn = series([0, 0, 0.1, 1]).smooth().loop(); window.turn = turn
+          osc(10).rotate(turn).out(o0); turn.fire()`)
+        check('nothing thrown, at rest', window.turn(), 0)
+        await frames(5); check('at 0.08 s', near(window.turn()), 0.8)
+
+        lines.push('12. cues: Alt+digit fires, a yield waits on one, any() says who won; a new eval clears them')
+        const key = (code) => { const e = new KeyboardEvent('keydown', { code, altKey: true, cancelable: true, bubbles: true }); document.body.dispatchEvent(e); return e.defaultPrevented }
+        await start(`const wob = series([0, 5, 0.03, 6]); window.wob = wob
+          cue(1, wob); L.push('wait'); const why = yield any(10, cue(2)); L.push(why.cue)`)
+        await frames(3); check('waiting', window.L, ['wait'])
+        check('Alt+3: no cue, passes through', key('Digit3'), false)
+        check('Alt+1 taken', key('Digit1'), true)
+        await frames(3); check('the series ran', window.wob(), 6)
+        check('Alt+2 taken', key('Digit2'), true)
+        await frames(1); check('the sequence went on', window.L, ['wait', 2])
+        await start(`L.push('fresh')`)
+        check('after a new eval Alt+1 is free', key('Digit1'), false)
+
+        lines.push('13. halt() stops what is playing')
+        await start(`const f = param(0); window.f = f; play(series([0, 0, 1, 1]).smooth(), f).loop()`)
+        await frames(5); const before = window.f()
+        hydra.halt(); await frames(5)
+        check('moved, then held', [before > 0, window.f() === before], [true, true])
+        check('no warnings', warns.length, 0)
+
+        lines.push('14. a sketch may declare a name the synth has; errors still name the right line')
+        await start(`const play = 3, all = 4; let osc = 5; class series {}\nfunction any () { return 6 }\nL.push(play + all + osc + any())`)
+        check('shadowed', window.L, [18])
+        let line = 0
+        try { await hydra.eval(`const a1 = 1\nconst b1 = 2\nnope()`) } catch (err) { line = hydra.sketchLine(err) }
+        check('error line', line, 3)
+
+        console.warn = origWarn
+        say(`${ok ? 'PASS' : 'FAIL'} yield\n` + lines.join('\n'))
+      } catch (e) {
+        say(`FAIL yield: ${e.message}`)
+        console.error(e)
+      }
+    </script>
+  </body>
+</html>

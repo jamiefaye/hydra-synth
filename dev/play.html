@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hydra play scratch</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #111; color: #ddd; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+      body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 44%); grid-template-rows: minmax(0, 1fr) auto; }
+      canvas { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; min-height: 0; }
+      #side { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid #333; }
+      textarea { flex: 1; min-height: 0; resize: none; border: 0; outline: 0; padding: 10px; background: #181818; color: #eee; font: inherit; line-height: 1.45; tab-size: 2; white-space: pre; }
+      #bar { display: flex; gap: 6px; padding: 6px; border-top: 1px solid #333; flex-wrap: wrap; align-items: center; }
+      button { font: inherit; background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+      button:hover { background: #383838; }
+      button.cue { min-width: 2.2em; }
+      button.cue.none { opacity: 0.35; }
+      #status { grid-column: 1 / -1; padding: 5px 10px; border-top: 1px solid #333; white-space: pre-wrap; min-height: 2.9em; }
+      #msg.err { color: #ff8a80; } #msg.warn { color: #ffd180; } #msg.ok { color: #9ccc65; }
+      .dim { color: #888; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="side">
+      <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div id="bar">
+        <button id="run" title="Cmd/Ctrl-Enter">run</button>
+        <button id="halt" title="Cmd/Ctrl-. : end the sequence and stop what is playing; cues stay">halt</button>
+        <button id="hush" title="clear everything">hush</button>
+        <span class="dim">cues</span>
+        <span id="cues"></span>
+        <button id="example" title="put the example back">example</button>
+      </div>
+    </div>
+    <div id="status"><span id="live" class="dim">loading...</span>
+<span id="msg"></span></div>
+    <script type="module">
+      // A scratch page for the playback side of parm automation: type a sketch, Cmd/Ctrl-Enter runs it through
+      // createHydra from source. series / param / play / cue (extensions/play/play.js) and the wider yield
+      // (extensions/vertex/sequence-waits.js) are there to try by eye and by key. ?mode=gpu for WebGPU.
+      // Alt+digit presses a cue; the numbered buttons do the same. The text is kept in localStorage.
+      const EXAMPLE = `// Cmd/Ctrl-Enter runs, Cmd/Ctrl-. halts. Alt+1 .. Alt+4 are cues (or the buttons below).
+
+// a captured gesture: gap, value, gap, value ... (seconds)
+const wob  = series([0, 10, 0.8, 14, 0.2, 15.3, 0.4, 40, 1.2, 19, 0.6, 6])
+const freq = param(10)                               // a value the sketch reads
+const turn = series([0, 0, 6, 6.283]).smooth().loop()  // a series is a value too
+
+osc(freq, 0.05, 1.2).rotate(turn).kaleid(4).out(o0)
+
+turn.fire()                                          // start on load
+
+cue(1, () => play(wob, freq))                        // as captured, stepped
+cue(2, () => play(wob.smooth().fast(2), freq).loop('bounce'))
+cue(3, () => play(wob.fit(0, 1), (v) => speed = 0.2 + v * 3))   // into anything
+
+// a sequence: wait for Alt+4 (or 20 s), then run the gesture slowly and carry on
+const why = yield any(20, cue(4))
+console.log('went on because', why)
+yield play(wob.ease('easeInOutCubic').fast(0.5), freq)
+console.log('done')
+`
+      const $ = (id) => document.getElementById(id)
+      const code = $('code'); const msg = $('msg'); const live = $('live')
+      const KEY = 'hydra-play-scratch'
+      code.value = localStorage.getItem(KEY) || EXAMPLE
+      const note = (text, kind = '') => { msg.textContent = text; msg.className = kind }
+      const mode = new URLSearchParams(location.search).get('mode') || 'gl'
+
+      // console lines from the sketch and the engine show under the picture too
+      for (const kind of ['warn', 'error', 'log']) {
+        const orig = console[kind]
+        console[kind] = (...a) => {
+          orig(...a)
+          const text = a.map(x => x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ')
+          if (kind === 'log' && text.startsWith('[hydra')) return   // the engine's own chatter
+          note(text, kind === 'log' ? '' : kind === 'warn' ? 'warn' : 'err')
+        }
+      }
+
+      try {
+        const canvas = $('c')
+        canvas.width = 1280; canvas.height = 720
+        const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
+        const hydra = await createHydra({ canvas, width: 1280, height: 720, detectAudio: false, makeGlobal: true, useWGSL: mode === 'gpu' })
+        window.hydra = hydra
+        const lib = hydra.playLib
+
+        const run = async () => {
+          localStorage.setItem(KEY, code.value)
+          note('')
+          try {
+            await hydra.eval(code.value)
+            if (!msg.textContent) note('ran', 'ok')
+          } catch (err) {
+            const line = hydra.sketchLine(err)
+            note((line ? 'line ' + line + ': ' : '') + err.message, 'err')
+          }
+        }
+        $('run').onclick = run
+        $('halt').onclick = () => { hydra.halt(); note('halted', 'ok') }
+        $('hush').onclick = () => { hydra.hush(); note('hushed', 'ok') }
+        $('example').onclick = () => { code.value = EXAMPLE; code.focus() }
+
+        document.addEventListener('keydown', (e) => {
+          const mod = e.metaKey || e.ctrlKey
+          if (mod && e.key === 'Enter') { e.preventDefault(); run() }
+          else if (mod && e.key === '.') { e.preventDefault(); hydra.halt(); note('halted', 'ok') }
+        })
+        code.addEventListener('keydown', (e) => {
+          if (e.key !== 'Tab' || e.metaKey || e.ctrlKey || e.altKey) return
+          e.preventDefault()
+          code.setRangeText('  ', code.selectionStart, code.selectionEnd, 'end')
+        })
+        code.addEventListener('input', () => localStorage.setItem(KEY, code.value))
+
+        // cue buttons: lit when the sketch listens for that number
+        const buttons = []
+        for (let n = 1; n <= 10; n++) {
+          const b = document.createElement('button')
+          b.className = 'cue none'; b.textContent = n % 10; b.title = 'cue ' + n + ' (Alt+' + (n % 10) + ')'
+          b.onclick = () => { if (!lib.press(n)) note('nothing listens for cue ' + n, 'warn') }
+          $('cues').appendChild(b); buttons.push(b)
+        }
+
+        const fmt = (v) => typeof v === 'number' ? (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(3)) : String(v)
+        const show = () => {
+          buttons.forEach((b, i) => b.classList.toggle('none', !lib.cues.has(i + 1)))
+          const playing = [...lib.players].map(p => fmt(p.value) + (p.how ? ' (loop)' : '')).join('   ')
+          const seq = hydra.generatorFunction ? (hydra._wait ? 'waiting' : 'stepping') : 'none'
+          live.textContent = `${mode}   time ${hydra.synth.time.toFixed(2)}   sequence: ${seq}   playing ${lib.players.size}${playing ? ':  ' + playing : ''}`
+          requestAnimationFrame(show)
+        }
+        show()
+        await run()
+      } catch (e) {
+        note('could not start: ' + e.message, 'err')
+        console.error(e)
+      }
+    </script>
+  </body>
+</html>

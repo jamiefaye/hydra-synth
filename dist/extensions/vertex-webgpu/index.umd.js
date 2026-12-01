@@ -10840,6 +10840,7 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       this.renderPassInfo = new Array(numChannels);
       for (let i2 = 0; i2 < numChannels; ++i2) this.renderPassInfo[i2] = new RenderPassEntry(i2);
       this.time = 0;
+      this.bpm = 30;
       this.mousePos = { x: 0, y: 0 };
       this.showQuad = false;
       this.outChannel = 0;
@@ -11547,7 +11548,8 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
         "instanceScaleBuffer",
         "fragmentCenterBuffer",
         "fragmentSeedBuffer",
-        "fragmentDistanceBuffer"
+        "fragmentDistanceBuffer",
+        "valueStructBuffer"
       ];
       for (const k of owned) {
         const b = spe[k];
@@ -11707,7 +11709,7 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
     setSpriteValueUniformValues(spe, time) {
       let ourUniforms = spe.valueUniforms;
       for (let i2 = 0; i2 < ourUniforms.length; ++i2) {
-        ourUniforms[i2].setUniformValues(spe, time);
+        ourUniforms[i2].setUniformValues(spe, time, this.bpm);
       }
     }
     // Update vertex uniforms for a sprite
@@ -12055,7 +12057,7 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       const rpe = this.renderPassInfo[chan];
       let ourUniforms = rpe.valueUniforms;
       for (let i2 = 0; i2 < ourUniforms.length; ++i2) {
-        ourUniforms[i2].setUniformValues(rpe, time);
+        ourUniforms[i2].setUniformValues(rpe, time, this.bpm);
       }
     }
   }
@@ -12132,8 +12134,9 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       return `${this.name} : f32,
 `;
     }
-    setUniformValues(rpe, time) {
-      let argsToCB = { time, bpm: 120 };
+    // bpm is the synth's (the host sets wgslHydra.bpm each frame): arrays step by it, as on WebGL
+    setUniformValues(rpe, time, bpm = 30) {
+      let argsToCB = { time, bpm };
       this.cbValue = this.valCallback(void 0, argsToCB);
       if (!this.cbValue || this.cbValue === NaN) {
         this.cbValue = 0;
@@ -12224,6 +12227,408 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
     edits.sort((a2, b) => b.start - a2.start);
     for (const e of edits) out = out.slice(0, e.start - PREFIX.length) + e.text + out.slice(e.end - PREFIX.length);
     return out;
+  }
+  const MOMENT = 0.01;
+  function isWait(value) {
+    return value != null && (typeof value === "object" || typeof value === "function") && typeof value.ready === "function";
+  }
+  function makeWait(value, now, warn = () => {
+  }) {
+    if (value === void 0 || value === null) return timed(MOMENT, now);
+    if (typeof value === "number" && !Number.isNaN(value)) return timed(value, now);
+    let test;
+    if (isWait(value)) test = (time) => value.ready(time, time - now);
+    else if (typeof value === "function") test = (time) => value(time - now, time);
+    else {
+      warn("yield of " + describe(value) + " is not a wait; carrying on");
+      return { ready: () => true };
+    }
+    return {
+      ready(time) {
+        try {
+          return test(time);
+        } catch (err) {
+          warn("a yielded wait threw; carrying on", err);
+          return true;
+        }
+      }
+    };
+  }
+  function timed(seconds, now) {
+    const until = now + seconds;
+    return { ready: (time) => time >= until && Math.max(time - now, Number.MIN_VALUE) };
+  }
+  function describe(value) {
+    if (Array.isArray(value)) return "an array";
+    if (typeof value === "string") return "the string " + JSON.stringify(value.length > 24 ? value.slice(0, 24) + "..." : value);
+    return typeof value === "object" ? "an object" : "a " + typeof value;
+  }
+  function any(...things) {
+    let waits = null;
+    return {
+      ready(time, elapsed) {
+        if (!waits) waits = things.map((t) => makeWait(t, time - elapsed));
+        for (const w of waits) {
+          const why = w.ready(time);
+          if (why) return why;
+        }
+        return false;
+      }
+    };
+  }
+  function all(...things) {
+    let waits = null;
+    let answers = null;
+    return {
+      ready(time, elapsed) {
+        if (!waits) {
+          waits = things.map((t) => makeWait(t, time - elapsed));
+          answers = things.map(() => void 0);
+        }
+        let left = 0;
+        waits.forEach((w, i2) => {
+          if (answers[i2] === void 0) {
+            const why = w.ready(time);
+            if (why) answers[i2] = why;
+            else left++;
+          }
+        });
+        return left === 0 && answers;
+      }
+    };
+  }
+  const easing$1 = {
+    // no easing, no acceleration
+    linear: function(t) {
+      return t;
+    },
+    // accelerating from zero velocity
+    easeInQuad: function(t) {
+      return t * t;
+    },
+    // decelerating to zero velocity
+    easeOutQuad: function(t) {
+      return t * (2 - t);
+    },
+    // acceleration until halfway, then deceleration
+    easeInOutQuad: function(t) {
+      return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+    },
+    // accelerating from zero velocity
+    easeInCubic: function(t) {
+      return t * t * t;
+    },
+    // decelerating to zero velocity
+    easeOutCubic: function(t) {
+      return --t * t * t + 1;
+    },
+    // acceleration until halfway, then deceleration
+    easeInOutCubic: function(t) {
+      return t < 0.5 ? 4 * t * t * t : (t - 1) * (2 * t - 2) * (2 * t - 2) + 1;
+    },
+    // accelerating from zero velocity
+    easeInQuart: function(t) {
+      return t * t * t * t;
+    },
+    // decelerating to zero velocity
+    easeOutQuart: function(t) {
+      return 1 - --t * t * t * t;
+    },
+    // acceleration until halfway, then deceleration
+    easeInOutQuart: function(t) {
+      return t < 0.5 ? 8 * t * t * t * t : 1 - 8 * --t * t * t * t;
+    },
+    // accelerating from zero velocity
+    easeInQuint: function(t) {
+      return t * t * t * t * t;
+    },
+    // decelerating to zero velocity
+    easeOutQuint: function(t) {
+      return 1 + --t * t * t * t * t;
+    },
+    // acceleration until halfway, then deceleration
+    easeInOutQuint: function(t) {
+      return t < 0.5 ? 16 * t * t * t * t * t : 1 + 16 * --t * t * t * t * t;
+    },
+    // sin shape
+    sin: function(t) {
+      return (1 + Math.sin(Math.PI * t - Math.PI / 2)) / 2;
+    }
+  };
+  const isFn = (x2) => typeof x2 === "function";
+  function readPoints(points) {
+    const T = [];
+    const V = [];
+    const D = [];
+    let t = 0;
+    let v2 = 0;
+    let first = true;
+    const n = points ? points.length - points.length % 2 : 0;
+    for (let i2 = 0; i2 < n; i2 += 2) {
+      const gap = Number(points[i2]);
+      const raw = points[i2 + 1];
+      const delta = typeof raw === "string" && /^\s*[+-]/.test(raw);
+      const num = Number(raw);
+      if (!(gap >= 0) || Number.isNaN(num) || raw === null || raw === "") continue;
+      t += gap;
+      v2 = delta && !first ? v2 + num : num;
+      T.push(t);
+      V.push(v2);
+      D.push(delta && !first);
+      first = false;
+    }
+    if (!T.length) {
+      T.push(0);
+      V.push(0);
+      D.push(false);
+    }
+    let drift = 0;
+    if (T.length > 1 && D.slice(1).every(Boolean)) drift = V[V.length - 1] - V[0];
+    let min = Infinity;
+    let max = -Infinity;
+    for (const x2 of V) {
+      if (x2 < min) min = x2;
+      if (x2 > max) max = x2;
+    }
+    return { T, V, drift, min, max };
+  }
+  function lastAtOrBefore(arr, x2, lo, hi) {
+    let a2 = lo;
+    let b = hi;
+    let found = lo - 1;
+    while (a2 <= b) {
+      const m = a2 + b >> 1;
+      if (arr[m] <= x2) {
+        found = m;
+        a2 = m + 1;
+      } else b = m - 1;
+    }
+    return found;
+  }
+  function between(v0, v1, f, glide) {
+    if (!glide) return v0;
+    return v0 + (v1 - v0) * glide(f < 0 ? 0 : f > 1 ? 1 : f);
+  }
+  function sample(st, seconds, loop) {
+    const { T, V, drift } = st.data;
+    const n = T.length;
+    const t0 = T[0];
+    const end = T[n - 1];
+    const L = end - t0;
+    const t = seconds * st.rate;
+    const once = (x2) => {
+      if (x2 < t0) return V[0];
+      const i2 = lastAtOrBefore(T, x2, 0, n - 1);
+      if (i2 >= n - 1) return V[n - 1];
+      return between(V[i2], V[i2 + 1], (x2 - T[i2]) / (T[i2 + 1] - T[i2]), st.glide);
+    };
+    let v2;
+    let done = false;
+    if (!loop || n < 2 || !(L > 0)) {
+      v2 = once(t);
+      done = t >= end;
+    } else if (loop === "bounce") {
+      if (t <= t0) v2 = V[0];
+      else {
+        const p = (t - t0) % (2 * L);
+        v2 = once(t0 + (p <= L ? p : 2 * L - p));
+      }
+    } else if (t < end) {
+      v2 = once(t);
+    } else {
+      const k = Math.floor((t - t0) / L);
+      if (loop !== true && k >= loop) {
+        v2 = V[n - 1] + drift * (loop - 1);
+        done = true;
+      } else {
+        const p = t - t0 - k * L;
+        const lift = drift * k;
+        const i2 = lastAtOrBefore(T, p + t0, 1, n - 1);
+        const fromV = i2 < 1 ? V[n - 1] + drift * (k - 1) : V[i2] + lift;
+        const fromT = i2 < 1 ? 0 : T[i2] - t0;
+        if (i2 >= n - 1) v2 = fromV;
+        else v2 = between(fromV, V[i2 + 1] + lift, (p - fromT) / (T[i2 + 1] - t0 - fromT), st.glide);
+      }
+    }
+    return [st.a * v2 + st.b, done];
+  }
+  function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {}) {
+    if (!isFn(now)) throw new Error("createPlay needs now(): the clock, in seconds");
+    const players = /* @__PURE__ */ new Set();
+    const cues = /* @__PURE__ */ new Map();
+    function param(value = 0) {
+      const p = () => p.value;
+      p.value = value;
+      p.set = (v2) => {
+        p.value = v2;
+        return p;
+      };
+      p.isParam = true;
+      return p;
+    }
+    function makeSeries(st) {
+      let own = null;
+      const s = () => s.param.value;
+      Object.defineProperty(s, "param", { get: () => own || (own = param(sample(st, 0, false)[0])) });
+      s.isSeries = true;
+      s.at = (seconds, loop = st.loop) => sample(st, seconds, loop)[0];
+      s.sample = (seconds, loop = st.loop) => sample(st, seconds, loop);
+      s.loops = () => st.loop;
+      s.duration = st.data.T[st.data.T.length - 1] / st.rate;
+      s.count = st.data.T.length;
+      const copy = (change) => makeSeries({ ...st, ...change });
+      s.fast = (n = 1) => n > 0 ? copy({ rate: st.rate * n }) : s;
+      s.smooth = () => copy({ glide: easing$1.linear });
+      s.ease = (e = "linear") => {
+        const f = isFn(e) ? e : easing$1[e];
+        if (!f) {
+          warn("no easing called " + e + "; using linear");
+        }
+        return copy({ glide: f || easing$1.linear });
+      };
+      s.step = () => copy({ glide: null });
+      s.loop = (how = true) => copy({ loop: how });
+      s.fit = (low = 0, high = 1) => {
+        const { min, max } = st.data;
+        const lo = st.a * min + st.b;
+        const hi = st.a * max + st.b;
+        const k = hi === lo ? 0 : (high - low) / (hi - lo);
+        return copy({ a: st.a * k, b: (st.b - lo) * k + low });
+      };
+      s.fire = (fn) => play(s, s.param, fn);
+      s.stop = () => {
+        for (const p of players) if (p.dest === s.param) p.stop();
+        return s;
+      };
+      return s;
+    }
+    function series(points, options = {}) {
+      if (points && points.isSeries) return points;
+      let s = makeSeries({ data: readPoints(points), rate: 1, glide: null, loop: false, a: 1, b: 0 });
+      if (options.loop) s = s.loop(options.loop);
+      if (options.glide && options.glide !== "step") s = s.ease(options.glide);
+      return s;
+    }
+    function step(p) {
+      const t = now() - p.start;
+      const [raw, done] = p.series.sample(t, p.how);
+      let out = raw;
+      if (p.fn) {
+        try {
+          out = p.fn(raw, t, p);
+        } catch (err) {
+          if (!p.warned) {
+            p.warned = true;
+            warn("a play function threw; passing the value through", err);
+          }
+        }
+      }
+      p.value = out;
+      if (p.dest.isParam) p.dest.set(out);
+      else if (out !== p.last) {
+        try {
+          p.dest(out, t, p);
+        } catch (err) {
+          if (!p.warned) {
+            p.warned = true;
+            warn("a play destination threw", err);
+          }
+        }
+      }
+      p.last = out;
+      if (done) {
+        p.done = true;
+        players.delete(p);
+      }
+    }
+    function play(source, dest, fn) {
+      const s = series(source);
+      if (dest === void 0 || dest === null) dest = s.param;
+      else if (dest.isSeries) dest = dest.param;
+      else if (!isFn(dest)) {
+        warn("play: the destination is not a param or a function; playing into the series itself");
+        dest = s.param;
+      }
+      const p = {
+        series: s,
+        dest,
+        fn: isFn(fn) ? fn : null,
+        start: now(),
+        how: s.loops(),
+        done: false,
+        stopped: false,
+        value: void 0,
+        last: void 0,
+        warned: false,
+        loop(how = true) {
+          p.how = how;
+          if (p.done && !p.stopped) {
+            p.done = false;
+            players.add(p);
+          }
+          return p;
+        },
+        stop() {
+          p.stopped = p.done = true;
+          players.delete(p);
+          return p;
+        },
+        ready: () => p.done && p
+      };
+      if (dest.isParam) {
+        for (const q of players) if (q.dest === dest) q.stop();
+      }
+      players.add(p);
+      step(p);
+      return p;
+    }
+    function tick() {
+      for (const p of [...players]) if (!p.done) step(p);
+    }
+    function cue(n, thing) {
+      let c = cues.get(n);
+      if (!c) cues.set(n, c = { presses: 0, handler: null });
+      if (thing !== void 0) c.handler = thing;
+      const seen = c.presses;
+      return { cue: n, ready: () => c.presses > seen && { cue: n } };
+    }
+    function press(n) {
+      const c = cues.get(n);
+      if (!c) return false;
+      c.presses++;
+      const h = c.handler;
+      try {
+        if (h && h.isSeries) h.fire();
+        else if (isFn(h)) h(n);
+      } catch (err) {
+        warn("cue " + n + " threw", err);
+      }
+      return true;
+    }
+    function onKey(e) {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return false;
+      const m = /^Digit(\d)$/.exec(e.code || "");
+      if (!m) return false;
+      const n = (+m[1] || 10) + (e.shiftKey ? 10 : 0);
+      if (!press(n)) return false;
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      return true;
+    }
+    function attachKeys(target) {
+      if (!target || !target.addEventListener) return () => {
+      };
+      target.addEventListener("keydown", onKey, true);
+      return () => target.removeEventListener("keydown", onKey, true);
+    }
+    function stopAll() {
+      for (const p of [...players]) p.stop();
+    }
+    function reset() {
+      stopAll();
+      cues.clear();
+    }
+    return { series, param, play, cue, press, onKey, attachKeys, tick, stopAll, reset, players, cues };
   }
   const HALF_FLOAT_EXTENSIONS = ["OES_texture_half_float", "OES_texture_half_float_linear", "EXT_color_buffer_half_float"];
   let warnedNoHalfFloat = false;
@@ -13477,64 +13882,6 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       });
     }
   }
-  const easing$1 = {
-    // no easing, no acceleration
-    linear: function(t) {
-      return t;
-    },
-    // accelerating from zero velocity
-    easeInQuad: function(t) {
-      return t * t;
-    },
-    // decelerating to zero velocity
-    easeOutQuad: function(t) {
-      return t * (2 - t);
-    },
-    // acceleration until halfway, then deceleration
-    easeInOutQuad: function(t) {
-      return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
-    },
-    // accelerating from zero velocity
-    easeInCubic: function(t) {
-      return t * t * t;
-    },
-    // decelerating to zero velocity
-    easeOutCubic: function(t) {
-      return --t * t * t + 1;
-    },
-    // acceleration until halfway, then deceleration
-    easeInOutCubic: function(t) {
-      return t < 0.5 ? 4 * t * t * t : (t - 1) * (2 * t - 2) * (2 * t - 2) + 1;
-    },
-    // accelerating from zero velocity
-    easeInQuart: function(t) {
-      return t * t * t * t;
-    },
-    // decelerating to zero velocity
-    easeOutQuart: function(t) {
-      return 1 - --t * t * t * t;
-    },
-    // acceleration until halfway, then deceleration
-    easeInOutQuart: function(t) {
-      return t < 0.5 ? 8 * t * t * t * t : 1 - 8 * --t * t * t * t;
-    },
-    // accelerating from zero velocity
-    easeInQuint: function(t) {
-      return t * t * t * t * t;
-    },
-    // decelerating to zero velocity
-    easeOutQuint: function(t) {
-      return 1 + --t * t * t * t * t;
-    },
-    // acceleration until halfway, then deceleration
-    easeInOutQuint: function(t) {
-      return t < 0.5 ? 16 * t * t * t * t * t : 1 + 16 * --t * t * t * t * t;
-    },
-    // sin shape
-    sin: function(t) {
-      return (1 + Math.sin(Math.PI * t - Math.PI / 2)) / 2;
-    }
-  };
   var map$1 = (num, in_min, in_max, out_min, out_max) => {
     return (num - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
   };
@@ -14004,16 +14351,16 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
   const fl = (n) => Number.isInteger(n) ? `${n}.` : `${n}`;
   const blurBody = (lang, black) => {
     const v2 = lang === "wgsl" ? "vec2<f32>" : "vec2";
-    const sample = (uv) => lang === "wgsl" ? `textureSample(tex, samptex, ${uv})` : `texture2D(tex, ${uv})`;
+    const sample2 = (uv) => lang === "wgsl" ? `textureSample(tex, samptex, ${uv})` : `texture2D(tex, ${uv})`;
     const lines = lang === "wgsl" ? [`let r = vec2<f32>(radius, radius * resolution.x / resolution.y);`, `var c = vec4<f32>(0.);`, `var p: vec2<f32>;`] : [`vec2 r = vec2(radius, radius * resolution.x / resolution.y);`, `vec4 c = vec4(0.);`, `vec2 p;`];
     if (black) lines.push(lang === "wgsl" ? "var m: vec2<f32>;" : "vec2 m;");
     for (const [x2, y, w] of BLUR_TAPS) {
       lines.push(`p = _st + ${v2}(${fl(x2)}, ${fl(y)}) * r;`);
       if (black) {
         lines.push((lang === "wgsl" ? insideWgsl : insideGlsl).replace(/^(let|vec2) m =/, "m ="));
-        lines.push(`c += ${sample("p")} * (m.x * m.y) * ${fl(w)};`);
+        lines.push(`c += ${sample2("p")} * (m.x * m.y) * ${fl(w)};`);
       } else {
-        lines.push(`c += ${sample("fract(p)")} * ${fl(w)};`);
+        lines.push(`c += ${sample2("fract(p)")} * ${fl(w)};`);
       }
     }
     lines.push("return c;");
@@ -23850,11 +24197,11 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
           function emitBatchDynamicShaderBody(env, scope, args, program) {
             env.batchId = "a1";
             injectExtensions(env, scope);
-            function all() {
+            function all2() {
               return true;
             }
-            emitAttributes(env, scope, args, program.attributes, all);
-            emitUniforms(env, scope, args, program.uniforms, all);
+            emitAttributes(env, scope, args, program.attributes, all2);
+            emitUniforms(env, scope, args, program.uniforms, all2);
             emitDraw(env, scope, scope, args);
           }
           function emitBatchBody(env, scope, args, program) {
@@ -25123,6 +25470,9 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       _time: 0
     };
     ArrayUtils.init();
+    const playLib = hydra.playLib = createPlay({ now: () => hydra.synth.time, warn: (...a2) => console.warn("[hydra]", ...a2) });
+    Object.assign(hydra.synth, { series: playLib.series, param: playLib.param, play: playLib.play, cue: playLib.cue, any, all });
+    hydra._detachCueKeys = playLib.attachKeys(typeof document !== "undefined" ? document : null);
     const precisionOptions = ["lowp", "mediump", "highp"];
     if (precision && precisionOptions.includes(precision.toLowerCase())) {
       hydra.precision = precision.toLowerCase();
@@ -25208,11 +25558,13 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
     }).bind(hydra);
     hydra.synth.halt = hydra.halt = function() {
       delete hydra.generatorFunction;
-      hydra.generatorFunctionTimer = -1;
+      hydra._wait = null;
       hydra._stepping = false;
+      playLib.stopAll();
     };
     hydra.synth.hush = hydra.hush = (function() {
       hydra.halt();
+      playLib.reset();
       hydra.s.forEach((source) => source.clear && source.clear());
       hydra.o.forEach((output) => {
         if (output.clearSprites) output.clearSprites();
@@ -25340,7 +25692,7 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       });
     }
     hydra.generatorFunction = null;
-    hydra.generatorFunctionTimer = -1;
+    hydra._wait = null;
     hydra.makeGlobal = makeGlobal;
     hydra._refreshRegl = function() {
       if (hydra.useWGSL || !hydra.regl) return;
@@ -25421,15 +25773,16 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       keys.push("_h");
       values.push(h);
       hydra._stepping = false;
+      playLib.reset();
       try {
-        const fn = new GeneratorFunction(...keys, code);
+        const fn = new GeneratorFunction(...keys, "{" + code + "\n}");
         hydra.generatorFunction = fn(...values);
       } catch (err) {
         console.error("[hydra] Error compiling generator function:", err);
-        hydra.generatorFunctionTimer = -1;
+        hydra._wait = null;
         throw err;
       }
-      hydra.generatorFunctionTimer = -1;
+      hydra._wait = null;
       const gen = hydra.generatorFunction;
       try {
         const reply = await gen.next();
@@ -25443,16 +25796,15 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
     };
     hydra.sketchLine = (err) => sketchLine(err, hydra.lastCode);
     hydra.generatorTick = function() {
-      if (!hydra.generatorFunction || hydra.generatorFunctionTimer === -1) return;
-      if (hydra.synth.time < hydra.generatorFunctionTimer) return;
       const f = hydra.generatorFunction;
-      if (!f) {
-        hydra.generatorFunctionTimer = -1;
-        return;
-      }
+      const wait = hydra._wait;
+      if (!f || !wait) return;
       if (hydra._stepping) return;
+      const why = wait.ready(hydra.synth.time);
+      if (!why) return;
+      hydra._wait = null;
       hydra._stepping = true;
-      f.next().then((reply) => {
+      f.next(why).then((reply) => {
         hydra._stepping = false;
         if (hydra.generatorFunction === f) hydra._planNext(reply);
       }, (err) => {
@@ -25460,7 +25812,7 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
         const line2 = sketchLine(err, hydra.lastCode);
         console.error("[hydra] Error in the sketch after a yield" + (line2 ? ` (line ${line2})` : "") + ":", err);
         if (hydra.generatorFunction === f) {
-          hydra.generatorFunctionTimer = -1;
+          hydra._wait = null;
           delete hydra.generatorFunction;
         }
       });
@@ -25468,12 +25820,14 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
     hydra._planNext = function(reply) {
       if (!reply) return;
       if (!reply.done) {
-        let waitTime = reply.value;
-        if (waitTime === void 0) {
-          waitTime = 0.01;
-        }
-        hydra.generatorFunctionTimer = hydra.synth.time + waitTime;
+        let warned = false;
+        hydra._wait = makeWait(reply.value, hydra.synth.time, (message, err) => {
+          if (warned) return;
+          warned = true;
+          console.warn("[hydra] " + message, err || "");
+        });
       } else {
+        hydra._wait = null;
         delete hydra.generatorFunction;
       }
     };
@@ -25512,7 +25866,8 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
         hydra.synth.a.destroy();
       }
       delete hydra.generatorFunction;
-      hydra.generatorFunctionTimer = -1;
+      hydra._wait = null;
+      if (hydra._detachCueKeys) hydra._detachCueKeys();
     };
     if (detectAudio) {
       try {
@@ -25556,12 +25911,14 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       if (hydra.makeGlobal && typeof window !== "undefined") {
         window.time = hydra.synth.time;
       }
+      hydra.playLib.tick();
       if (hydra.generatorTick) hydra.generatorTick();
       if (hydra.synth.update) hydra.synth.update(dt);
       hydra.s.forEach((source) => source.tick && source.tick(hydra.synth.time));
       if (hydra.useWGSL) {
         hydra.wgslHydra.showQuad = !!hydra.isRenderingAll;
         hydra.wgslHydra.outChannel = hydra.output ? hydra.output.chanNum : 0;
+        hydra.wgslHydra.bpm = hydra.synth.bpm;
         hydra.wgslHydra.animate(hydra.synth.time, hydra.synth.mouse, hydra.synth.resolution, hydra.isRenderingAll);
       } else {
         hydra.o.forEach((o) => o.advance && o.advance());

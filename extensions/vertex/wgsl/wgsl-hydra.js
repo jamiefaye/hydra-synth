@@ -199,6 +199,7 @@ class wgslHydra {
 		this.renderPassInfo = new Array(numChannels);
 		for (let i = 0; i < numChannels; ++i) this.renderPassInfo[i] = new RenderPassEntry(i);
 	  this.time = 0.0;
+	  this.bpm = 30;   // Hydra's default; createHydra copies synth.bpm in before each animate()
 	  this.mousePos = {x: 0, y: 0};
 	  this.showQuad = false;
 	  this.outChannel = 0;
@@ -1178,7 +1179,7 @@ class wgslHydra {
 	setSpriteValueUniformValues(spe, time) {
 		let ourUniforms = spe.valueUniforms;
 		for (let i = 0; i < ourUniforms.length; ++i) {
-			ourUniforms[i].setUniformValues(spe, time);
+			ourUniforms[i].setUniformValues(spe, time, this.bpm);
 		}
 	}
 
@@ -1640,7 +1641,7 @@ class wgslHydra {
  		const rpe = this.renderPassInfo[chan];
  		let ourUniforms = rpe.valueUniforms;
  		for (let i = 0; i < ourUniforms.length; ++i) {
- 			ourUniforms[i].setUniformValues(rpe, time);
+ 			ourUniforms[i].setUniformValues(rpe, time, this.bpm);
  		}
  	}
 }
@@ -1730,8 +1731,9 @@ class uniformValueListEntry {
   }
 
 
-	setUniformValues(rpe, time) {
-		let argsToCB = {time: time, bpm: 120};
+	// bpm is the synth's (the host sets wgslHydra.bpm each frame): arrays step by it, as on WebGL
+	setUniformValues(rpe, time, bpm = 30) {
+		let argsToCB = {time: time, bpm: bpm};
 	  this.cbValue = this.valCallback(undefined, argsToCB);
 	  if (!this.cbValue || this.cbValue === NaN) {
 	  	this.cbValue = 0.0;
