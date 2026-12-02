@@ -223,6 +223,7 @@ export function watchWindow (win, name, { screens, store, every = 1000 } = {}) {
     try {
       if (win.closed) return
       const box = boxOfWindow(win)
+      if (box.width < 200 || box.height < 80) return   // collapsed (see keepUsable): not a place to come back to
       const sig = JSON.stringify(box)
       if (sig === last) return
       last = sig
@@ -238,6 +239,48 @@ export function watchWindow (win, name, { screens, store, every = 1000 } = {}) {
 }
 
 /**
+ * Keep a popup from being left too small to use. Seen on a two-screen Mac (2026-12, Chrome): a drag
+ * of a popup's edge on the second screen flips the window between the size dragged to and the
+ * browser's smallest (about 146 x 140), and now and then ends on the small one. Nothing here sizes
+ * windows, so the flip is the browser's or the system's; this only mends the end of it: once the
+ * resizing has stopped, a window under the minimum goes back to the last size it had above it.
+ * Returns a stop function.
+ */
+export function keepUsable (win, { minWidth = 300, minHeight = 100, settle = 250, name = '' } = {}) {
+  const usable = () => win.outerWidth >= minWidth && win.outerHeight >= minHeight
+  let good = usable() ? [win.outerWidth, win.outerHeight] : null
+  let timer = null
+  // In the opener's console, prefix `window:`. A collapse and its recovery are always logged (they are
+  // rare and are the thing being hunted); every resize event is logged too once
+  // localStorage.setItem('hydra.winlog', '1') has been run (removeItem to stop).
+  const tag = `window: ${name || win.name || 'popup'}`
+  const verbose = () => { try { return !!localStorage.getItem('hydra.winlog') } catch (e) { return false } }
+  const where = () => `outer ${win.outerWidth}x${win.outerHeight} inner ${win.innerWidth}x${win.innerHeight} at ${win.screenX},${win.screenY} dpr ${win.devicePixelRatio} screen ${win.screen.width}x${win.screen.height}${win.screen.isExtended ? ' (extended)' : ''}`
+  const t0 = Date.now(); const at = () => `${((Date.now() - t0) / 1000).toFixed(2)} s`
+  let small = !usable(); let flips = 0
+  const h = () => {
+    try {
+      const ok = usable()
+      if (ok) good = [win.outerWidth, win.outerHeight]
+      if (ok === small) {   // crossed the line, one way or the other
+        small = !ok
+        if (small) { flips++; console.log(`${tag}: collapsed (${flips}) at ${at()}: ${where()}; last good ${good ? good.join('x') : 'none'}`) } else console.log(`${tag}: back at ${at()}: ${where()}`)
+      } else if (verbose()) console.log(`${tag}: resize at ${at()}: ${where()}`)
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        try {
+          if (win.closed || !good || usable()) return
+          console.log(`${tag}: left collapsed, put back to ${good.join('x')} at ${at()} (was ${where()})`)
+          win.resizeTo(good[0], good[1])
+        } catch (e) { /* gone */ }
+      }, settle)
+    } catch (e) { /* gone */ }
+  }
+  try { win.addEventListener('resize', h) } catch (e) { return () => {} }
+  return () => { clearTimeout(timer); try { win.removeEventListener('resize', h) } catch (e) { /* gone */ } }
+}
+
+/**
  * window.open() a named window where it belongs (see whereFor) and watch it. `url` '' gives a blank
  * same-origin document to build into. Returns the window, or null when blocked.
  */
@@ -250,6 +293,7 @@ export async function openWindow (name, { role = 'panel', url = '', width = 800,
   if (!win) return null
   // Chrome may ignore a position on another screen without the permission: settle for what it gave
   if (info.screens.length) watchWindow(win, name, { screens: info.screens, store })
+  keepUsable(win, { name })
   return win
 }
 
@@ -273,7 +317,9 @@ export function copyStyles (from, to) {
 export function forwardKeys (from, to) {
   const h = (e) => {
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return
-    to.dispatchEvent(new to.defaultView.KeyboardEvent('keydown', { key: e.key, code: e.code, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey }))
+    // bubbles, as a real key does: a listener on the opener's window (not only its document) must hear it
+    const went = to.dispatchEvent(new to.defaultView.KeyboardEvent('keydown', { key: e.key, code: e.code, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, repeat: e.repeat, bubbles: true, cancelable: true }))
+    if (!went) e.preventDefault()   // the opener took the key: it is not also a character or a shortcut here
   }
   from.addEventListener('keydown', h)
   return () => from.removeEventListener('keydown', h)
@@ -297,10 +343,13 @@ export async function portal (name, opts = {}) {
   const fire = () => { cleanups.splice(0).forEach(f => { try { f() } catch (e) { /* */ } }); closers.splice(0).forEach(f => { try { f() } catch (e) { /* */ } }) }
   const win = box === 'always' ? null : await openWindow(name, { role, width, height, screens, store })
   if (win) {
-    let d = win.document
+    let d = win.document; let keptUsable = false
     // a fresh popup is about:blank with no doctype: quirks mode, where a <table> does not inherit colour or
     // font size but takes the body's (a panel's icons went grey). A doctype puts the document in standards mode
     if (d.compatMode !== 'CSS1Compat') { d.open(); d.write('<!DOCTYPE html><html><head></head><body></body></html>'); d.close(); d = win.document }
+    else keptUsable = true
+    // document.open() takes the window's event listeners with it: the guard openWindow set goes on again
+    if (!keptUsable) cleanups.push(keepUsable(win, { name }))
     d.title = title
     d.body.innerHTML = ''
     d.body.style.cssText = 'margin: 8px; background: #111; color: #ccc; font: 12px monospace;'
