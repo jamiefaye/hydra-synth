@@ -11,6 +11,12 @@
 //   play(wob, freq).loop()                // loop() | loop(3) | loop('bounce'); .stop()
 //   osc(wob) ... wob.fire()               // a series is a function too: it plays into itself
 //   cue(1, wob)                           // Alt+1 fires it; cue(2, () => ...) runs anything
+//   cue(1, () => { play(a, f); play(b, g) }, { loop: true, beats: 4, quant: 4 })
+//                                         // what a cue starts is one phrase, as long as its longest play:
+//                                         //   loop   it repeats, every play together; a press while it runs stops it
+//                                         //   beats  it is stretched to that many beats, and follows bpm
+//                                         //   quant  it starts at the next multiple of that many beats; 'song': it starts
+//                                         //          when the song does (song('start'), from a MIDI Start) and stops with it
 //   yield play(wob, freq)                 // a player is a wait: it is ready when it ends
 //   yield cue(1)                          // and so is a cue: ready at the next press
 //
@@ -77,7 +83,15 @@ function sample (st, seconds, loop) {
     return between(V[i], V[i + 1], (x - T[i]) / (T[i + 1] - T[i]), st.glide)
   }
   let v; let done = false
-  if (!loop || n < 2 || !(L > 0)) {
+  if (loop && loop.span > 0) {
+    // a phrase: the whole of 0..span goes round, lead-in included, so plays of different lengths
+    // stay together. Before a pass's first point the value is the one the pass before ended on.
+    const S = Math.max(loop.span * st.rate, end)
+    const k = Math.floor(t / S); const p = t - k * S
+    if (loop.count && k >= loop.count) { v = V[n - 1]; done = true }
+    else if (k > 0 && p < t0) v = between(V[n - 1], V[0], t0 > 0 ? p / t0 : 1, st.glide)
+    else v = once(p)
+  } else if (!loop || n < 2 || !(L > 0)) {
     v = once(t); done = t >= end
   } else if (loop === 'bounce') {
     if (t <= t0) v = V[0]
@@ -103,10 +117,13 @@ function sample (st, seconds, loop) {
 
 // ---- the instance: one clock, its players and its cues ----
 
-export function createPlay ({ now, warn = (...a) => console.warn('[play]', ...a) } = {}) {
+export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) => console.warn('[play]', ...a) } = {}) {
   if (!isFn(now)) throw new Error('createPlay needs now(): the clock, in seconds')
   const players = new Set()
-  const cues = new Map()   // number -> { presses, handler }
+  const cues = new Map()   // number -> { presses, handler, opts, live: [players], due: beat | null }
+  const tempo = () => { const b = Number(bpm()); return b > 0 ? b : 60 }
+  const beatNow = () => (isFn(beat) ? beat() : now() * tempo() / 60)   // where the host's beat grid is
+  let making = null        // the players a cue's handler is starting, while it runs
 
   function param (value = 0) {
     const p = () => p.value
@@ -156,7 +173,12 @@ export function createPlay ({ now, warn = (...a) => console.warn('[play]', ...a)
   }
 
   function step (p) {
-    const t = now() - p.start
+    let t = now() - p.start
+    if (p.phrase && p.phrase.beats) {   // stretched to beats: the place moves on at today's tempo, so a change of bpm bends it without a jump
+      const n = now()
+      p.pos += (n - p.at) * p.phrase.span / (p.phrase.beats * 60 / tempo()); p.at = n
+      t = p.pos
+    }
     const [raw, done] = p.series.sample(t, p.how)
     let out = raw
     if (p.fn) {
@@ -178,7 +200,7 @@ export function createPlay ({ now, warn = (...a) => console.warn('[play]', ...a)
     else if (dest.isSeries) dest = dest.param
     else if (!isFn(dest)) { warn('play: the destination is not a param or a function; playing into the series itself'); dest = s.param }
     const p = {
-      series: s, dest, fn: isFn(fn) ? fn : null, start: now(), how: s.loops(), done: false, stopped: false, value: undefined, last: undefined, warned: false,
+      series: s, dest, fn: isFn(fn) ? fn : null, start: now(), at: now(), pos: 0, phrase: null, how: s.loops(), done: false, stopped: false, value: undefined, last: undefined, warned: false,
       loop (how = true) { p.how = how; if (p.done && !p.stopped) { p.done = false; players.add(p) } return p },
       stop () { p.stopped = p.done = true; players.delete(p); return p },
       ready: () => p.done && p,
@@ -186,35 +208,88 @@ export function createPlay ({ now, warn = (...a) => console.warn('[play]', ...a)
     // one player to a param: a new play takes it over (so firing again starts again)
     if (dest.isParam) for (const q of players) if (q.dest === dest) q.stop()
     players.add(p)
-    step(p)
+    if (making) making.push(p)   // a cue's phrase: stepped when the cue has set it up
+    else step(p)
     return p
   }
 
-  /** Step every player to now. Call once a frame, before the sketch's sequence is stepped. */
+  /** Step every player to now, and start the cues that were waiting for their beat. Call once a frame, before the sketch's sequence is stepped. */
   function tick () {
+    for (const [n, c] of cues) if (c.due !== null && beatNow() >= c.due) { c.due = null; launch(n, c) }
     for (const p of [...players]) if (!p.done) step(p)
   }
 
-  /** cue(n, thing): thing a series (fired), a function (called), or nothing. The result is a wait: ready at the next press. */
-  function cue (n, thing) {
+  /**
+   * cue(n, thing, options): thing a series (fired), a function (called), or nothing. The result is a
+   * wait: ready when the cue next starts. options { loop, beats, quant } make what it starts a phrase
+   * (see the top of this file).
+   */
+  function cue (n, thing, options) {
     let c = cues.get(n)
-    if (!c) cues.set(n, c = { presses: 0, handler: null })
-    if (thing !== undefined) c.handler = thing
+    if (!c) cues.set(n, c = { presses: 0, handler: null, opts: {}, live: [], due: null })
+    if (thing !== undefined) { c.handler = thing; c.opts = (options && typeof options === 'object') ? options : {}; c.due = null }
     const seen = c.presses
     return { cue: n, ready: () => c.presses > seen && { cue: n } }
+  }
+
+  // The cue starts: its handler runs, and the players it makes become one phrase when the cue asks for one.
+  function launch (n, c) {
+    c.presses++
+    const h = c.handler; const o = c.opts
+    const made = making = []
+    try {
+      if (h && h.isSeries) h.fire()
+      else if (isFn(h)) h(n)
+    } catch (err) { warn('cue ' + n + ' threw', err) }
+    making = null
+    const span = Math.max(0, ...made.map(p => p.series.duration))
+    const beats = o.beats > 0 ? o.beats : 0
+    if (span > 0 && (o.loop || beats)) {
+      for (const p of made) {
+        p.phrase = { span, beats }
+        if (o.loop) p.how = { span, count: o.loop === true ? 0 : Number(o.loop) || 0 }
+        else if (beats) p.how = { span, count: 1 }   // a one-shot holds to the end of the phrase, so every play ends together
+      }
+    }
+    c.live = made
+    for (const p of made) if (!p.done) step(p)
   }
 
   /** A cue pressed, from a key or from anywhere (a pad, a script). False when nothing listens for n. */
   function press (n) {
     const c = cues.get(n)
     if (!c) return false
-    c.presses++
-    const h = c.handler
-    try {
-      if (h && h.isSeries) h.fire()
-      else if (isFn(h)) h(n)
-    } catch (err) { warn('cue ' + n + ' threw', err) }
+    const o = c.opts
+    // a looping phrase still going: this press stops it (and a start still waiting for its beat is called off)
+    if (o.loop && (c.due !== null || c.live.some(p => !p.done))) { c.due = null; for (const p of c.live) p.stop(); c.live = []; return true }
+    const q = o.quant > 0 ? o.quant : 0
+    if (q) {
+      const b = beatNow()
+      const next = Math.ceil(b / q - 1e-6) * q
+      if (next > b + 1e-6) { c.due = next; return true }
+    }
+    launch(n, c)
     return true
+  }
+
+  /**
+   * The song started or stopped (a MIDI Start or Stop, told by the host). Cues with quant 'song'
+   * start, from the top if they were going; at the stop their loops end. A press still plays one by hand.
+   */
+  function song (what) {
+    for (const [n, c] of cues) {
+      if (c.opts.quant !== 'song') continue
+      for (const p of c.live) p.stop()
+      c.live = []; c.due = null
+      if (what === 'start') launch(n, c)
+    }
+  }
+
+  /** Is cue n going: 'waiting' for its beat, 'playing' (what it started has not ended), or false. */
+  function state (n) {
+    const c = cues.get(n)
+    if (!c) return false
+    return c.due !== null ? 'waiting' : c.live.some(p => !p.done) ? 'playing' : false
   }
 
   /** Alt+1..9, 0 are cues 1..10 (Shift: 11..20), by the physical key. A key no cue listens for passes through. */
@@ -235,9 +310,9 @@ export function createPlay ({ now, warn = (...a) => console.warn('[play]', ...a)
     return () => target.removeEventListener('keydown', onKey, true)
   }
 
-  function stopAll () { for (const p of [...players]) p.stop() }
+  function stopAll () { for (const p of [...players]) p.stop(); for (const c of cues.values()) { c.due = null; c.live = [] } }
   /** A new sketch: nothing playing, no cues. */
   function reset () { stopAll(); cues.clear() }
 
-  return { series, param, play, cue, press, onKey, attachKeys, tick, stopAll, reset, players, cues }
+  return { series, param, play, cue, press, song, state, onKey, attachKeys, tick, stopAll, reset, players, cues, beat: beatNow }
 }

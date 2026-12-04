@@ -188,3 +188,63 @@ test('players and cues are waits for yield; any and all', () => {
   assert.equal(both.ready(22), false)
   press(3); assert.deepEqual(both.ready(23), [2, { cue: 3 }])
 })
+
+test('a cue phrase: loop keeps plays of different lengths together; a press stops it', () => {
+  const { series, param, play, cue, press, state, at } = rig()
+  const a = param(0); const b = param(0)
+  // a moves at 1 s and 2 s; b only at 0.5 s: the phrase is 2 s long
+  cue(1, () => { play(series([1, 10, 1, 20]), a); play(series([0.5, 5]), b) }, { loop: true })
+  press(1); assert.equal(state(1), 'playing')
+  at(0.6); assert.deepEqual([a(), b()], [10, 5])
+  at(1.5); assert.deepEqual([a(), b()], [10, 5])
+  at(2.2); assert.deepEqual([a(), b()], [20, 5])     // second pass, before a's first point: the value the pass ended on
+  at(3.2); assert.deepEqual([a(), b()], [10, 5])     // a's first point again, a phrase later
+  at(4.1); assert.equal(a(), 20)
+  press(1); assert.equal(state(1), false)            // the press stops it
+  at(5.2); assert.equal(a(), 20, 'stopped: nothing moves')
+  press(1); at(6.3); assert.equal(a(), 10); assert.equal(state(1), 'playing')   // and the next starts it again
+})
+
+test('a cue phrase stretched to beats follows the tempo', () => {
+  const clock = { t: 0, bpm: 60 }
+  const lib = createPlay({ now: () => clock.t, bpm: () => clock.bpm })
+  const at = (t) => { clock.t = t; lib.tick() }
+  const a = lib.param(0)
+  // 2 s of data over 4 beats: at 60 bpm that is 4 s, so everything is at half speed
+  lib.cue(1, () => { lib.play(lib.series([0, 0, 1, 10, 1, 20]), a) }, { beats: 4 })
+  lib.press(1)
+  at(1.9); assert.equal(a(), 0)
+  at(2.1); assert.equal(a(), 10)
+  at(3.9); assert.equal(a(), 10)
+  at(4.1); assert.equal(a(), 20); assert.equal(lib.state(1), false, 'a one-shot ends with its phrase')
+  lib.press(1); clock.bpm = 120                      // 4 beats are now 2 s: as recorded
+  at(4.1 + 0.9); assert.equal(a(), 0)
+  at(4.1 + 1.1); assert.equal(a(), 10)
+})
+
+test('a quantised cue waits for its beat', () => {
+  const clock = { t: 0 }
+  const lib = createPlay({ now: () => clock.t, bpm: () => 120 })   // a beat is 0.5 s
+  const at = (t) => { clock.t = t; lib.tick() }
+  const hits = []
+  lib.cue(1, () => hits.push(clock.t), { quant: 4 })               // multiples of 4 beats: every 2 s
+  const w = lib.cue(1)
+  at(0.7); lib.press(1); assert.equal(lib.state(1), 'waiting'); assert.equal(w.ready(), false)
+  at(1.9); assert.deepEqual(hits, [])
+  at(2.01); assert.deepEqual(hits, [2.01]); assert.deepEqual(w.ready(), { cue: 1 })
+  at(4); lib.press(1); assert.deepEqual(hits, [2.01, 4], 'on the beat: at once')
+  lib.cue(2, () => { lib.play(lib.series([0, 1, 1, 2]), lib.param(0)) }, { loop: true, quant: 4 })
+  at(4.5); lib.press(2); assert.equal(lib.state(2), 'waiting'); lib.press(2); assert.equal(lib.state(2), false, 'a second press calls the start off')
+})
+
+test('a cue set to the song starts with it and stops with it', () => {
+  const { series, param, play, cue, press, song, state, at } = rig()
+  const a = param(0); const b = param(0)
+  cue(1, () => { play(series([0, 1, 1, 2, 1, 2]), a) }, { loop: true, quant: 'song' })
+  cue(2, () => { play(series([0, 5, 1, 6]), b) })
+  song('start'); assert.equal(state(1), 'playing'); assert.equal(state(2), false, 'only the cues that ask')
+  at(1.5); assert.equal(a(), 2); at(2.1); assert.equal(a(), 1)       // going round
+  song('start'); at(2.2); assert.equal(a(), 1); at(3.25); assert.equal(a(), 2)   // the song again: from the top
+  song('stop'); assert.equal(state(1), false)
+  press(1); assert.equal(state(1), 'playing', 'by hand it still plays at once')
+})

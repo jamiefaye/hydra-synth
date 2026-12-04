@@ -81,8 +81,18 @@ export async function connectWebMidi (controller, options = {}) {
     lastKey = key
     for (const input of wired) input.onmidimessage = null
     wired.length = 0
+    // clock and transport (0xf8.., song position) go to the controller's clock from every input,
+    // a device's or nobody's: the song may come over a port no profile claims (the IAC bus)
+    const clocked = (input, dev) => (msg) => {
+      const d = msg.data
+      if (d && (d[0] >= 0xf8 || d[0] === 0xf2)) { if (controller.clock) controller.clock.feed(d, msg.timeStamp, input.name); return }
+      if (dev) dev.handleMessage(d)
+    }
+    const claimed = new Set()
+    for (const { inputs } of p) for (const input of inputs) claimed.add(input.id)
+    for (const input of access.inputs.values()) if (!claimed.has(input.id)) { input.onmidimessage = clocked(input, null); wired.push(input) }
     for (const { dev, inputs, outputs } of p) {
-      for (const input of inputs) { input.onmidimessage = (msg) => dev.handleMessage(msg.data); wired.push(input) }
+      for (const input of inputs) { input.onmidimessage = clocked(input, dev); wired.push(input) }
       const transport = {
         name: 'web-midi',
         sysex: !!opts.sysex,

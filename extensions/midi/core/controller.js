@@ -14,6 +14,7 @@
  * handleMessage / attachTransport, which go to the default device.
  */
 
+import { createClockFollower } from './clock.js'
 import { Device } from './device.js'
 import { describeEvent } from './midi-state.js'
 
@@ -37,6 +38,7 @@ export class Controller {
     this.lastEvent = null
     this._listeners = new Set()
     this._sysexListeners = new Set()
+    this.clock = createClockFollower()   // MIDI clock from any input: midi.clock.bpm, .beat(now), .on(ev => ...)
     this._transportListeners = new Set()
     this._labelListeners = new Set()
     this._logging = !!this.opts.log

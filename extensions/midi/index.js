@@ -84,6 +84,15 @@ export async function install (hydra = null, options = {}) {
 
   const _hydra = hydra || (typeof window !== 'undefined' ? window.hydraSynth : null)
   if (_hydra && _hydra.synth) _hydra.synth.midi = midi
+  // A song on the MIDI clock: Hydra takes its tempo, cues count its beats (createHydra reads
+  // hydra.clock), and cues set to start with the song do.
+  if (_hydra && _hydra.synth) {
+    _hydra.clock = midi.clock
+    midi.clock.on((ev) => {
+      if (ev.type === 'tempo' && ev.bpm > 0) _hydra.synth.bpm = Math.round(ev.bpm * 10) / 10
+      else if ((ev.type === 'start' || ev.type === 'stop') && _hydra.playLib && _hydra.playLib.song) _hydra.playLib.song(ev.type)
+    })
+  }
   if (opts.makeGlobal && typeof window !== 'undefined') window.midi = midi
 
   for (const d of opts.devices || []) { const { profile: p, ...o } = (d && d.profile) ? d : { profile: d }; midi.add(p, o) }

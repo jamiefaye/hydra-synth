@@ -140,7 +140,11 @@ export async function createHydra({
 
   // Time series played into a sketch (extensions/play/play.js), on Hydra's clock. The sketch's names:
   // series, param, play, cue; any and all join waits for yield. Alt+digit presses a cue.
-  const playLib = hydra.playLib = createPlay({ now: () => hydra.synth.time, warn: (...a) => console.warn('[hydra]', ...a) })
+  const playLib = hydra.playLib = createPlay({
+    now: () => hydra.synth.time, bpm: () => hydra.synth.bpm,
+    // the beat cues are quantised to: a song's, while a MIDI clock is followed (the midi extension sets hydra.clock), else Hydra's own
+    beat: () => { const c = hydra.clock; const t = typeof performance !== 'undefined' ? performance.now() : 0; return c && c.following(t) ? c.beat(t) : hydra.synth.time * hydra.synth.bpm / 60 },
+    warn: (...a) => console.warn('[hydra]', ...a) })
   Object.assign(hydra.synth, { series: playLib.series, param: playLib.param, play: playLib.play, cue: playLib.cue, any, all })
   hydra._detachCueKeys = playLib.attachKeys(typeof document !== 'undefined' ? document : null)
 
