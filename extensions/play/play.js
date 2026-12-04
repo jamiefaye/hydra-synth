@@ -125,6 +125,8 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   const tempo = () => { const b = Number(bpm()); return b > 0 ? b : 60 }
   const beatNow = () => (isFn(beat) ? beat() : now() * tempo() / 60)   // where the host's beat grid is
   let making = null        // the players a cue's handler is starting, while it runs
+  const cueWatchers = new Set()   // told of every cue that starts or is stopped by a press (a recorder); they outlive reset()
+  const tellCue = (n, what) => { for (const fn of [...cueWatchers]) { try { fn(n, what) } catch (err) { warn('a cue watcher threw', err) } } }
 
   function param (value = 0) {
     const p = () => p.value
@@ -254,16 +256,26 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     }
     c.live = made
     for (const p of made) if (!p.done) step(p)
+    tellCue(n, 'start')
   }
 
-  /** A cue pressed, from a key or from anywhere (a pad, a script). False when nothing listens for n. */
-  function press (n) {
+  /**
+   * A cue pressed, from a key or from anywhere (a pad, a script). False when nothing listens for n.
+   * { immediate: true } starts it now whatever its quant says: a recorded press, played back at
+   * the moment the cue started.
+   */
+  function press (n, { immediate = false } = {}) {
     const c = cues.get(n)
     if (!c) return false
     const o = c.opts
     // a looping phrase still going: this press stops it (and a start still waiting for its beat is called off)
-    if (o.loop && (c.due !== null || c.live.some(p => !p.done))) { c.due = null; for (const p of c.live) p.stop(); c.live = []; return true }
-    const q = o.quant > 0 ? o.quant : 0
+    if (o.loop && (c.due !== null || c.live.some(p => !p.done))) {
+      const was = c.live.some(p => !p.done)
+      c.due = null; for (const p of c.live) p.stop(); c.live = []
+      if (was) tellCue(n, 'stop')
+      return true
+    }
+    const q = o.quant > 0 && !immediate ? o.quant : 0
     if (q) {
       const b = beatNow()
       const next = Math.ceil(b / q - 1e-6) * q
@@ -280,11 +292,16 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   function song (what) {
     for (const [n, c] of cues) {
       if (c.opts.quant !== 'song') continue
+      const was = c.live.some(p => !p.done)
       for (const p of c.live) p.stop()
       c.live = []; c.due = null
       if (what === 'start') launch(n, c)
+      else if (was) tellCue(n, 'stop')
     }
   }
+
+  /** onCue((n, 'start' | 'stop') => ...): told when a cue starts (at its beat, if it waited) and when a press or the song's end stops its loop. Returns the way to stop being told. */
+  function onCue (fn) { cueWatchers.add(fn); return () => cueWatchers.delete(fn) }
 
   /** Is cue n going: 'waiting' for its beat, 'playing' (what it started has not ended), or false. */
   function state (n) {
@@ -315,5 +332,5 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   /** A new sketch: nothing playing, no cues. */
   function reset () { stopAll(); cues.clear() }
 
-  return { series, param, play, cue, press, song, state, onKey, attachKeys, tick, stopAll, reset, players, cues, beat: beatNow }
+  return { series, param, play, cue, press, onCue, song, state, onKey, attachKeys, tick, stopAll, reset, players, cues, beat: beatNow }
 }

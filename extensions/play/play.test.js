@@ -248,3 +248,19 @@ test('a cue set to the song starts with it and stops with it', () => {
   song('stop'); assert.equal(state(1), false)
   press(1); assert.equal(state(1), 'playing', 'by hand it still plays at once')
 })
+
+test('a watcher hears every cue start and stop; a recorded press starts at once', () => {
+  const clock = { t: 0 }
+  const lib = createPlay({ now: () => clock.t, bpm: () => 120 })
+  const at = (t) => { clock.t = t; lib.tick() }
+  const heard = []
+  lib.onCue((n, what) => heard.push([n, what, clock.t]))
+  lib.cue(1, () => { lib.play(lib.series([0, 1, 1, 2, 1, 3]), lib.param(0)) }, { loop: true, quant: 4 })
+  lib.cue(2, () => {})
+  at(0.7); lib.press(1); assert.deepEqual(heard, [], 'waiting for its beat is not a start')
+  at(2.01); assert.deepEqual(heard, [[1, 'start', 2.01]])
+  at(3); lib.press(1); lib.press(2)
+  assert.deepEqual(heard.slice(1), [[1, 'stop', 3], [2, 'start', 3]])
+  at(3.3); lib.press(1, { immediate: true }); assert.equal(lib.state(1), 'playing'); assert.deepEqual(heard.at(-1), [1, 'start', 3.3])
+  lib.reset(); lib.cue(5, () => {}); lib.press(5); assert.deepEqual(heard.at(-1), [5, 'start', 3.3], 'watchers outlive a new sketch')
+})

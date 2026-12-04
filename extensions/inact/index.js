@@ -74,6 +74,13 @@ export function install(hydra = null, options = {}) {
     { beepsEnabled: options.beepsEnabled || false }
   )
 
+  // Cues (the play library, when the page has one: createHydra's, or the player lib's): the ones
+  // pressed while recording are noted with their sketch, and pressed again on playback at the
+  // moment they started (so a quantised cue is not made to wait twice).
+  const lib = () => (_hydra && _hydra.playLib) || (typeof window !== 'undefined' ? window.playLib : null)
+  _inactState.pressCue = (n) => { const l = lib(); if (l) l.press(n, { immediate: true }) }
+  if (lib() && lib().onCue) lib().onCue((n) => _inactState.cueDone(n))
+
   // Create UI
   _inactUI = new InActUI(_inactState, {
     position: options.position || 'top'  // Default to top-right, below Hydra's toolbar

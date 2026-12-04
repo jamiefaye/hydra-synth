@@ -1,0 +1,46 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { parseInAct, writeInAct, scheduleCues } from './inact-format.js'
+
+test('headers and sketches, as before', () => {
+  const a = parseInAct('//+ 10\nosc(1).out()\n\n\n\n//+ 20 mark\nosc(2).out()\n\n\n\n//+ dur=30 key\n// a comment first\nosc(3).out()\n\n\n\nosc(4).out()\n')
+  assert.deepEqual(a.map(p => [p.dur, p.mark, p.key]), [[10, false, false], [20, true, false], [30, false, true], [0, false, false]])
+  assert.equal(a[2].sketch, '// a comment first\nosc(3).out()')
+  assert.deepEqual(a.map(p => p.cues), [[], [], [], []])
+})
+
+test('cue lines are the sketch\'s, not its text', () => {
+  const a = parseInAct('//+ 12 mark\n//@ cue 2 at 8.1\n//@ cue 1 at 3.42\nosc(p).out()\n// kept\n//@ cue 1 at 9\nnoise().out(o1)\n\n\n\n//+ 5\n//@ cue 3 at 0\nosc(2).out()\n')
+  assert.equal(a.length, 2)
+  assert.equal(a[0].sketch, 'osc(p).out()\n// kept\nnoise().out(o1)')
+  assert.deepEqual(a[0].cues, [{ n: 1, at: 3.42 }, { n: 2, at: 8.1 }, { n: 1, at: 9 }], 'in time order')
+  assert.deepEqual([a[0].dur, a[0].mark], [12, true])
+  assert.deepEqual([a[1].dur, a[1].sketch, a[1].cues], [5, 'osc(2).out()', [{ n: 3, at: 0 }]])
+  assert.equal(parseInAct('// @ cue me later\n//@ cueball\nosc().out()')[0].sketch, '// @ cue me later\n//@ cueball\nosc().out()', 'only the exact form')
+})
+
+test('written and read back', () => {
+  const rec = [
+    { timeStamp: 1000, sketch: 'osc(1).out()', cues: [{ n: 1, at: 0.5 }, { n: 2, at: 2.25 }] },
+    { timeStamp: 6000, sketch: 'osc(2).out()', mark: true },
+    { timeStamp: 8500, sketch: 'osc(3).out()', cues: [{ n: 1, at: 1.23456 }] },
+  ]
+  const text = writeInAct(rec)
+  assert.match(text, /^\/\/\+ 5 0 1970-01-01T00:00:01.000Z\n\/\/@ cue 1 at 0.5\n\/\/@ cue 2 at 2.25\nosc\(1\)\.out\(\)\n/)
+  const back = parseInAct(text)
+  assert.deepEqual(back.map(p => [p.sketch, p.dur, p.mark, p.cues]), [
+    ['osc(1).out()', 5, false, [{ n: 1, at: 0.5 }, { n: 2, at: 2.25 }]],
+    ['osc(2).out()', 2.5, true, []],
+    ['osc(3).out()', 0, false, [{ n: 1, at: 1.235 }]],
+  ])
+  assert.deepEqual(parseInAct(writeInAct(back)).map(p => p.cues), back.map(p => p.cues), 'a played file written again keeps its cues')
+})
+
+test('cues are pressed at their times and called off with the sketch', () => {
+  const timers = []; const pressed = []
+  const off = scheduleCues({ cues: [{ n: 1, at: 0.5 }, { n: 2, at: 2 }] }, n => pressed.push(n), { setTimer: (fn, ms) => { timers.push({ fn, ms, on: true }); return timers.length - 1 }, clearTimer: i => { timers[i].on = false } })
+  assert.deepEqual(timers.map(t => t.ms), [500, 2000])
+  timers[0].fn(); assert.deepEqual(pressed, [1])
+  off(); assert.deepEqual(timers.map(t => t.on), [false, false])
+  assert.doesNotThrow(() => scheduleCues({}, () => {})())
+})
