@@ -82,17 +82,31 @@ export async function install (hydra = null, options = {}) {
     _midi = null
   }
 
-  const _hydra = hydra || (typeof window !== 'undefined' ? window.hydraSynth : null)
-  if (_hydra && _hydra.synth) _hydra.synth.midi = midi
-  // A song on the MIDI clock: Hydra takes its tempo, cues count its beats (createHydra reads
-  // hydra.clock), and cues set to start with the song do.
-  if (_hydra && _hydra.synth) {
-    _hydra.clock = midi.clock
-    midi.clock.on((ev) => {
-      if (ev.type === 'tempo' && ev.bpm > 0) _hydra.synth.bpm = Math.round(ev.bpm * 10) / 10
-      else if ((ev.type === 'start' || ev.type === 'stop') && _hydra.playLib && _hydra.playLib.song) _hydra.playLib.song(ev.type)
-    })
+  // The Hydras this controller serves: each takes a song's tempo from the MIDI clock, counts its
+  // beats for cues (createHydra reads hydra.clock), starts the cues set to the song, and has its
+  // cues fired by notes (a cue's own { note, channel }, or the default channel and notes).
+  // A page with several (hyg: monitors, a stage) attaches each; the result takes it away again.
+  const served = new Set()
+  midi.attachHydra = (h) => {
+    if (!h || !h.synth) return () => {}
+    served.add(h); h.synth.midi = midi; h.clock = midi.clock
+    return () => { served.delete(h); if (h.clock === midi.clock) h.clock = null }
   }
+  midi.clock.on((ev) => {
+    for (const h of served) {
+      if (ev.type === 'tempo' && ev.bpm > 0) h.synth.bpm = Math.round(ev.bpm * 10) / 10
+      else if ((ev.type === 'start' || ev.type === 'stop') && h.playLib && h.playLib.song) h.playLib.song(ev.type)
+    }
+  })
+  midi.cues.on((n) => { for (const h of served) if (h.playLib) h.playLib.press(n) })   // a cue note does what Alt+digit does
+  midi.cues.bind((ch, note) => {
+    const out = []
+    for (const h of served) if (h.playLib) for (const [n, c] of h.playLib.cues) if (c.opts.note === note && (!c.opts.channel || c.opts.channel === ch)) out.push(n)
+    return out
+  })
+  midi.attachHydra(hydra || (typeof window !== 'undefined' ? window.hydraSynth : null))
+  /** The Hydras served, as { bpm, cues: { n: 'waiting' | 'playing' | false } }: for the console and for tests. */
+  midi.served = () => [...served].map(h => ({ bpm: h.synth.bpm, cues: h.playLib ? Object.fromEntries([...h.playLib.cues.keys()].map(n => [n, h.playLib.state(n)])) : null }))
   if (opts.makeGlobal && typeof window !== 'undefined') window.midi = midi
 
   for (const d of opts.devices || []) { const { profile: p, ...o } = (d && d.profile) ? d : { profile: d }; midi.add(p, o) }

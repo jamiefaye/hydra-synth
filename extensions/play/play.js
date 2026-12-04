@@ -17,6 +17,7 @@
 //                                         //   beats  it is stretched to that many beats, and follows bpm
 //                                         //   quant  it starts at the next multiple of that many beats; 'song': it starts
 //                                         //          when the song does (song('start'), from a MIDI Start) and stops with it
+//                                         //   note, channel   read by the midi extension: that note fires the cue
 //   yield play(wob, freq)                 // a player is a wait: it is ready when it ends
 //   yield cue(1)                          // and so is a cue: ready at the next press
 //

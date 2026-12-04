@@ -82,10 +82,12 @@ export async function connectWebMidi (controller, options = {}) {
     for (const input of wired) input.onmidimessage = null
     wired.length = 0
     // clock and transport (0xf8.., song position) go to the controller's clock from every input,
-    // a device's or nobody's: the song may come over a port no profile claims (the IAC bus)
+    // a device's or nobody's: the song may come over a port no profile claims (the IAC bus).
+    // Cue notes likewise.
     const clocked = (input, dev) => (msg) => {
       const d = msg.data
       if (d && (d[0] >= 0xf8 || d[0] === 0xf2)) { if (controller.clock) controller.clock.feed(d, msg.timeStamp, input.name); return }
+      if (controller.cues) controller.cues.feed(d, input.name)   // a note on the cue channel fires a cue, whoever else reads it
       if (dev) dev.handleMessage(d)
     }
     const claimed = new Set()

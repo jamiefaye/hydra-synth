@@ -15,6 +15,7 @@
  */
 
 import { createClockFollower } from './clock.js'
+import { createCueNotes } from './cue-notes.js'
 import { Device } from './device.js'
 import { describeEvent } from './midi-state.js'
 
@@ -38,6 +39,7 @@ export class Controller {
     this.lastEvent = null
     this._listeners = new Set()
     this._sysexListeners = new Set()
+    this.cues = createCueNotes()         // notes that fire cues: midi.cues.channel (16; 0 is off), .base (36), .on(n => ...)
     this.clock = createClockFollower()   // MIDI clock from any input: midi.clock.bpm, .beat(now), .on(ev => ...)
     this._transportListeners = new Set()
     this._labelListeners = new Set()
