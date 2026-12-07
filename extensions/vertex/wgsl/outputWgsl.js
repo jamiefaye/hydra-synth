@@ -110,6 +110,21 @@ class OutputWgsl {
 
   // Register a sprite at a given level (parallel to WebGL Output.registerSprite)
   async registerSprite(spriteLevel, config) {
+    // whose chain this is (the evaluation installing it, read now: by the time the pipeline is built another may have begun).
+    // While the pipeline is being built the chain is on its way: `pendingOwners` says so, and
+    // createHydra's play library keeps that evaluation's players and cues meanwhile
+    const owner = this._ownerNow ? this._ownerNow() : null
+    if (!this.pendingOwners) this.pendingOwners = new Map()
+    this.pendingOwners.set(owner, (this.pendingOwners.get(owner) || 0) + 1)
+    try {
+      return await this._registerSprite(spriteLevel, config, owner)
+    } finally {
+      const n = this.pendingOwners.get(owner) - 1
+      if (n > 0) this.pendingOwners.set(owner, n); else this.pendingOwners.delete(owner)
+    }
+  }
+
+  async _registerSprite(spriteLevel, config, owner) {
     const { passes, vertexData, blendMode = 'normal', primitive = 'triangles', sprite = null, enabled = true } = config
     const pass = passes[0]
 
@@ -257,6 +272,7 @@ class OutputWgsl {
       return false
     }
     if (swapped) this.sprites.set(spriteLevel, {
+      owner,
       enabled,   // a level can be switched off and on without touching its pipeline: enableSprite / disableSprite
       passes,
       vertexData,

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseInAct, writeInAct, scheduleCues } from './inact-format.js'
+import { parseInAct, readPasted, writeInAct, scheduleCues } from './inact-format.js'
 
 test('headers and sketches, as before', () => {
   const a = parseInAct('//+ 10\nosc(1).out()\n\n\n\n//+ 20 mark\nosc(2).out()\n\n\n\n//+ dur=30 key\n// a comment first\nosc(3).out()\n\n\n\nosc(4).out()\n')
@@ -43,4 +43,23 @@ test('cues are pressed at their times and called off with the sketch', () => {
   timers[0].fn(); assert.deepEqual(pressed, [1])
   off(); assert.deepEqual(timers.map(t => t.on), [false, false])
   assert.doesNotThrow(() => scheduleCues({}, () => {})())
+})
+
+test('a list read and written again is the same list: a sketch on the default time stays on it', () => {
+  const a = parseInAct('//+ 10 mark\n//@ cue 1 at 2\nosc(1).out()\n\n\n\nosc(2).out()\n\n\n\n//+ 3.5 key\nosc(3).out()\n')
+  assert.deepEqual(parseInAct(writeInAct(a)), a)
+  assert.equal(a[1].dur, 0)
+})
+
+test('a paste is read whatever it is: InAct text, a bare sketch, Hydra links, the archive', () => {
+  assert.deepEqual(readPasted('osc(1)\n  .out()\n'), [{ dur: 0, mark: false, key: false, sketch: 'osc(1)\n  .out()', cues: [] }])
+  assert.deepEqual(readPasted('//+ 4 mark\nosc(1).out()\n\n\n\nosc(2).out()').map(e => [e.dur, e.mark, e.sketch]), [[4, true, 'osc(1).out()'], [0, false, 'osc(2).out()']])
+  const b64 = t => btoa(encodeURIComponent(t))
+  const link = t => 'https://hydra.ojack.xyz/?sketch_id=x&code=' + encodeURIComponent(b64(t))
+  assert.deepEqual(readPasted(link('osc(3).out()') + '\n' + link('noise(4).out()\n')).map(e => e.sketch), ['osc(3).out()', 'noise(4).out()'])
+  assert.deepEqual(readPasted('https://example.com/nothing'), [])
+  assert.deepEqual(readPasted(`{"code":"${b64('osc(5).out()')}"}\n{"code":"${b64('osc(6).out()')}"}`).map(e => e.sketch), ['osc(5).out()', 'osc(6).out()'])
+  // an object literal on its own lines is a sketch, not the archive
+  assert.equal(readPasted('{ a: 1 }').length, 1)
+  assert.deepEqual(readPasted(''), [])
 })

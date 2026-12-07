@@ -125,6 +125,9 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   const tempo = () => { const b = Number(bpm()); return b > 0 ? b : 60 }
   const beatNow = () => (isFn(beat) ? beat() : now() * tempo() / 60)   // where the host's beat grid is
   let making = null        // the players a cue's handler is starting, while it runs
+  // Whose a player or a cue is: the evaluation that made it (see begin and sweep below).
+  let evaluation = 0       // the latest evaluation's number
+  let acting = null        // while a cue's handler runs: the evaluation the cue belongs to
   const cueWatchers = new Set()   // told of every cue that starts or is stopped by a press (a recorder); they outlive reset()
   const tellCue = (n, what) => { for (const fn of [...cueWatchers]) { try { fn(n, what) } catch (err) { warn('a cue watcher threw', err) } } }
 
@@ -203,6 +206,7 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     else if (dest.isSeries) dest = dest.param
     else if (!isFn(dest)) { warn('play: the destination is not a param or a function; playing into the series itself'); dest = s.param }
     const p = {
+      owner: acting ?? evaluation,
       series: s, dest, fn: isFn(fn) ? fn : null, start: now(), at: now(), pos: 0, phrase: null, how: s.loops(), done: false, stopped: false, value: undefined, last: undefined, warned: false,
       loop (how = true) { p.how = how; if (p.done && !p.stopped) { p.done = false; players.add(p) } return p },
       stop () { p.stopped = p.done = true; players.delete(p); return p },
@@ -225,12 +229,21 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   /**
    * cue(n, thing, options): thing a series (fired), a function (called), or nothing. The result is a
    * wait: ready when the cue next starts. options { loop, beats, quant } make what it starts a phrase
-   * (see the top of this file).
+   * (see the top of this file). A number defined again belongs to the new thing, and what the old
+   * one had going stops: the key means one thing, and a press must not start the new phrase over
+   * an old loop that no press could then reach.
    */
   function cue (n, thing, options) {
     let c = cues.get(n)
-    if (!c) cues.set(n, c = { presses: 0, handler: null, opts: {}, live: [], due: null })
-    if (thing !== undefined) { c.handler = thing; c.opts = (options && typeof options === 'object') ? options : {}; c.due = null }
+    if (!c) cues.set(n, c = { presses: 0, handler: null, opts: {}, live: [], due: null, owner: acting ?? evaluation })
+    if (thing !== undefined) {
+      c.owner = acting ?? evaluation
+      const was = c.live.some(p => !p.done)
+      for (const p of c.live) p.stop()
+      c.live = []
+      if (was) tellCue(n, 'stop')
+      c.handler = thing; c.opts = (options && typeof options === 'object') ? options : {}; c.due = null
+    }
     const seen = c.presses
     return { cue: n, ready: () => c.presses > seen && { cue: n } }
   }
@@ -240,10 +253,12 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     c.presses++
     const h = c.handler; const o = c.opts
     const made = making = []
+    const was = acting; acting = c.owner   // what the handler starts (players, a chain it puts on an output) is its evaluation's
     try {
       if (h && h.isSeries) h.fire()
       else if (isFn(h)) h(n)
     } catch (err) { warn('cue ' + n + ' threw', err) }
+    acting = was
     making = null
     const span = Math.max(0, ...made.map(p => p.series.duration))
     const beats = o.beats > 0 ? o.beats : 0
@@ -332,5 +347,34 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
   /** A new sketch: nothing playing, no cues. */
   function reset () { stopAll(); cues.clear() }
 
-  return { series, param, play, cue, press, onCue, song, state, onKey, attachKeys, tick, stopAll, reset, players, cues, beat: beatNow }
+  // ---- how long players and cues live ----
+  // They belong to the evaluation that made them, and go when it has nothing left on screen: when
+  // it is no longer the latest evaluation and the last chain it put on an output has been replaced.
+  // So a sketch evaluated again takes the place of its earlier self (one copy of its series plays,
+  // not two), a chain left running on an output nobody has written since keeps what animates it
+  // and the cues that play into it, and nothing lingers without a picture. reset() is the host's
+  // full clear (hush).
+  /** A new evaluation begins: what is made from here on is its own. Returns its number. */
+  function begin () { return ++evaluation }
+  /** Whose is what is being made right now: the evaluation of the cue whose handler is running, else the latest. A host marks the chains it installs with it. */
+  const owner = () => acting ?? evaluation
+  /** The host says, once a frame, which evaluations have a chain on an output or one on its way there (`live`, a Set of their numbers). The others, but for the latest, are let go. */
+  function sweep (live) {
+    const gone = new Set()
+    for (const p of players) if (p.owner !== evaluation && !live.has(p.owner)) gone.add(p.owner)
+    for (const c of cues.values()) if (c.owner !== evaluation && !live.has(c.owner)) gone.add(c.owner)
+    for (const o of gone) retire(o)
+  }
+  function retire (o) {
+    for (const p of [...players]) if (p.owner === o) p.stop()
+    for (const [n, c] of [...cues]) {
+      if (c.owner !== o) continue
+      const was = c.live.some(p => !p.done)
+      for (const p of c.live) p.stop()
+      cues.delete(n)
+      if (was) tellCue(n, 'stop')
+    }
+  }
+
+  return { series, param, play, cue, press, onCue, song, state, onKey, attachKeys, tick, stopAll, reset, begin, owner, sweep, players, cues, beat: beatNow }
 }

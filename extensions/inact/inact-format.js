@@ -56,6 +56,39 @@ export function parseInAct (text) {
   return out
 }
 
+/**
+ * Sketches from somewhere else, as entries: what a paste into a show is read with. It takes
+ *   InAct text (headers, cue lines, several sketches three blank lines apart),
+ *   a bare sketch (one entry, on the player's default time),
+ *   Hydra links, one or many (`https://hydra.ojack.xyz/?code=...`: the sketch is in the link),
+ *   the archive form, a line of JSON per sketch with its text in `code` as base64.
+ * What cannot be read is passed over; nothing readable gives [].
+ */
+export function readPasted (text) {
+  const src = String(text || '')
+  const plain = (code) => {
+    try { return decodeURIComponent(atob(code.replace(/ /g, '+'))) } catch (e) { return null }
+  }
+  const entry = sketch => ({ dur: 0, mark: false, key: false, sketch: sketch.replace(/\s+$/, ''), cues: [] })
+  const lines = src.split(/\r\n|\n/).map(l => l.trim()).filter(Boolean)
+  if (lines.length && lines.every(l => l.startsWith('{'))) {
+    const out = []
+    for (const l of lines) {
+      try { const code = JSON.parse(l).code; const s = typeof code === 'string' ? plain(code) : null; if (s && s.trim()) out.push(entry(s)) } catch (e) { /* not a line of the archive */ }
+    }
+    if (out.length) return out
+  }
+  const words = src.split(/\s+/).filter(Boolean)
+  if (words.length && words.every(w => /^https?:\/\//.test(w))) {
+    const out = []
+    for (const w of words) {
+      try { const code = new URL(w).searchParams.get('code'); const s = code ? plain(code) : null; if (s && s.trim()) out.push(entry(s)) } catch (e) { /* not a link */ }
+    }
+    return out
+  }
+  return parseInAct(src)
+}
+
 const secs = (t) => String(Math.round(t * 1000) / 1000)
 
 /**
@@ -68,7 +101,7 @@ export function writeInAct (entries) {
     let dT
     if (ent.timeStamp) {
       dT = i < entries.length - 1 ? Math.max(0, entries[i + 1].timeStamp - ent.timeStamp) / 1000 : 0
-    } else dT = ent.dur || 1.0
+    } else dT = ent.dur > 0 ? ent.dur : 0   // 0: the player's default, as it was read
     let head = '//+ ' + dT
     if (ent.key) head += ' key'
     if (ent.mark) head += ' mark'

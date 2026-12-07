@@ -550,7 +550,11 @@ export async function createHydra({
     values.push(h)
 
     hydra._stepping = false
-    playLib.reset()   // a new eval replaces the sequence, and with it what was playing and the cues
+    for (const out of hydra.o) if (out && !out._ownerNow) out._ownerNow = hydra.playLib.owner
+    // A new eval replaces the sequence. What the earlier ones were playing, and their cues, go when
+    // their chains have been replaced on every output (the sweep in tick; one that drew nothing
+    // goes at once), or at hush()
+    playLib.begin()
     try {
       // The sketch runs in a block of its own, so a `let`, `const` or `class` of the sketch's may use a name
       // the synth also has (cue, play, all, ...): it shadows it instead of failing to compile. The brace sits
@@ -571,12 +575,27 @@ export async function createHydra({
     try {
       const reply = await gen.next()
       if (hydra.generatorFunction === gen) hydra._planNext(reply)
+      hydra.sweepPlay()   // what this sketch replaced goes now, not a frame later
     } catch (err) {
       const line = sketchLine(err, code)
       console.error('[hydra] Error running the sketch' + (line ? ` (line ${line})` : '') + ':', err)
       if (hydra.generatorFunction === gen) delete hydra.generatorFunction
       throw err
     }
+  }
+  /**
+   * The evaluations that still have a chain on an output (or one being built) keep their players
+   * and cues; the rest, but for the latest, are let go. Every frame, and when a sketch has run.
+   */
+  hydra.sweepPlay = function() {
+    const live = new Set()
+    for (const out of hydra.o) {
+      if (!out) continue
+      if (!out._ownerNow) out._ownerNow = hydra.playLib.owner
+      if (out.sprites) for (const sp of out.sprites.values()) if (sp && sp.owner != null) live.add(sp.owner)
+      if (out.pendingOwners) for (const o of out.pendingOwners.keys()) if (o != null) live.add(o)   // WebGPU: a chain still being built
+    }
+    hydra.playLib.sweep(live)
   }
   /** The sketch line an error from the last eval points at, or undefined. */
   hydra.sketchLine = (err) => sketchLine(err, hydra.lastCode)
@@ -727,6 +746,8 @@ function createTick(hydra) {
     if (hydra.makeGlobal && typeof window !== 'undefined') {
       window.time = hydra.synth.time
     }
+
+    hydra.sweepPlay()
 
     // Players first, so a sequence waiting on one goes on in the frame it ends
     hydra.playLib.tick()

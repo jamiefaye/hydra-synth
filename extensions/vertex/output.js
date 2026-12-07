@@ -279,6 +279,8 @@ function normalizeVertexOption(value, defaultValue) {
 // spriteLevel 0 clears the buffer before drawing
 // spriteLevel 1+ composites over previous content
 Output.prototype.registerSprite = function (spriteLevel, config) {
+  // whose chain this is (the evaluation that is installing it): createHydra's play library goes by it
+  const owner = this._ownerNow ? this._ownerNow() : null
   const { passes, vertexData, blendMode = 'normal', vertexOptions = null, primitive = 'triangles', sprite = null, enabled = true } = config
   const pass = passes[0]
   const self = this
@@ -1008,6 +1010,7 @@ Output.prototype.registerSprite = function (spriteLevel, config) {
 
   // The swap: the new sprite is complete before the old one goes, so a frame sees one or the other
   const previous = this.sprites.get(spriteLevel)
+  spriteConfig.owner = owner
   this.sprites.set(spriteLevel, spriteConfig)
   if (previous && previous !== spriteConfig) this._destroySprite(previous)
   return true

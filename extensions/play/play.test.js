@@ -264,3 +264,47 @@ test('a watcher hears every cue start and stop; a recorded press starts at once'
   at(3.3); lib.press(1, { immediate: true }); assert.equal(lib.state(1), 'playing'); assert.deepEqual(heard.at(-1), [1, 'start', 3.3])
   lib.reset(); lib.cue(5, () => {}); lib.press(5); assert.deepEqual(heard.at(-1), [5, 'start', 3.3], 'watchers outlive a new sketch')
 })
+
+test('a cue number defined again stops what the old one had going', () => {
+  const { at, cue, play, series, param, press, state, onCue } = rig()
+  const heard = []; onCue((n, what) => heard.push([n, what]))
+  const a = param(0); const b = param(0)
+  cue(1, () => { play(series([0, 1, 1, 2, 1, 3]), a) }, { loop: true })
+  at(0); press(1); at(1.5); assert.equal(state(1), 'playing')
+  const held = a()
+  cue(1, () => { play(series([0, 10, 1, 20]), b) })
+  assert.equal(state(1), false); assert.deepEqual(heard, [[1, 'start'], [1, 'stop']])
+  at(2.4); assert.equal(a(), held, 'the old loop no longer moves its param')
+  press(1); at(3.5); assert.equal(b(), 20); assert.equal(a(), held)
+  // asking after a cue (no thing given) changes nothing
+  cue(1); assert.deepEqual(heard.slice(2), [[1, 'start']])
+})
+
+test('players and cues live while their evaluation has a picture, and go when it is replaced', () => {
+  const { at, cue, play, series, param, press, begin, owner, sweep, reset, players, cues } = rig()
+  const loop = () => series([0, 1, 1, 2, 1, 3]).loop()
+  // sketch A draws, plays a loop, has cue 1 and cue 2
+  const A = begin(); const a = param(0)
+  play(loop(), a); cue(1, () => { play(series([0, 5, 1, 6]), a) }); cue(2, () => {})
+  at(0.5); sweep(new Set()); assert.equal(players.size, 1, 'the latest evaluation needs no picture yet')
+  sweep(new Set([A]))
+  // A evaluated again: until the new chains are in, the old copy plays on; then only the new one does
+  const A2 = begin(); const a2 = param(0)
+  play(loop(), a2); cue(1, () => { play(series([0, 7, 1, 8]), a2) })
+  at(1); sweep(new Set([A])); assert.equal(players.size, 2)
+  at(1.1); sweep(new Set([A2]))
+  assert.equal(players.size, 1); assert.equal([...players][0].dest, a2)
+  assert.equal(cues.has(2), false, "A's cue 2 went with A"); assert.equal(cues.get(1).owner, A2)
+  // a fragment B writes another output: A2 still holds its own, so its loop and its cue stay; what the cue starts is A2's
+  const B = begin(); const b = param(0); play(loop(), b)
+  at(2); sweep(new Set([A2, B])); assert.equal(players.size, 2)
+  press(1); assert.equal(owner(), B); assert.equal([...players].find(p => p.dest === a2).owner, A2)
+  // an evaluation that draws nothing keeps what it made only while it is the latest
+  begin(); cue(9, () => {})
+  at(2.2); sweep(new Set([A2, B])); assert.equal(cues.has(9), true)
+  begin(); at(2.4); sweep(new Set([A2, B])); assert.equal(cues.has(9), false)
+  // B's chain is written over: its loop goes, what A2's cue started does not
+  at(2.6); sweep(new Set([A2])); assert.deepEqual([...players].map(p => p.owner), [A2])
+  // the full clear takes everything
+  reset(); assert.equal(players.size, 0); assert.equal(cues.size, 0)
+})

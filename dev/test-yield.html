@@ -130,6 +130,22 @@
         try { await hydra.eval(`const a1 = 1\nconst b1 = 2\nnope()`) } catch (err) { line = hydra.sketchLine(err) }
         check('error line', line, 3)
 
+        lines.push('15. players and cues live while their sketch has a chain on an output; hush clears')
+        await start(`const f = param(0); window.fA = f; osc(f).out(o0); play(series([0, 0, 1, 1]).smooth(), f).loop(); cue(4, () => {})`)
+        await frames(5); const a1 = window.fA()
+        await start(`solid(1, 0, 0).out(o1)`)                 // a statement for another output: the first sketch's chain is still on o0
+        await frames(5); const a2 = window.fA()
+        check('its loop still runs, its cue still answers', [a2 > a1, key('Digit4')], [true, true])
+        await start(`const f = param(0); window.fB = f; osc(f).out(o0); play(series([0, 0, 1, 1]).smooth(), f).loop(); cue(4, () => {})`)
+        await frames(5); const a3 = window.fA(); await frames(5)
+        check('evaluated again: the old copy stopped, the new one runs', [window.fA() === a3, window.fB() > 0, hydra.playLib.players.size], [true, true, 1])
+        await start(`solid(0, 0, 1).out(o0)`)
+        await frames(3); const b1 = window.fB(); await frames(3)
+        check('its output written over: loop and cue gone', [window.fB() === b1, key('Digit4'), hydra.playLib.players.size], [true, false, 0])
+        await start(`const f = param(0); window.fC = f; osc(f).out(o0); play(series([0, 0, 1, 1]).smooth(), f).loop(); cue(4, () => {})`)
+        await frames(3); await hydra.eval('hush()'); await frames(3)
+        check('hush: nothing left', [hydra.playLib.players.size, hydra.playLib.cues.size], [0, 0])
+
         console.warn = origWarn
         say(`${ok ? 'PASS' : 'FAIL'} yield\n` + lines.join('\n'))
       } catch (e) {
