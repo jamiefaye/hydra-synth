@@ -20,5 +20,7 @@ export default defineConfig({
       input: { herder: path.resolve(__dirname, 'dev/herder.html'), manual: path.resolve(__dirname, 'dev/manual.html') }
     }
   },
+  // the timeline the macro manager edits gestures on (~/hydrastuff/strips, a folder beside this one)
+  resolve: { alias: { strips: path.resolve(__dirname, '../strips/src/index.js') } },
   define: { 'global': '{}', __HERDER_BUILD__: JSON.stringify(build) }
 })

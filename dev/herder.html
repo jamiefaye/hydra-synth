@@ -77,6 +77,7 @@
       const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
       const { install, ec4, xl3daw, nano, palette } = await import('../extensions/midi/index.js')
       const { mountPanel } = await import('../extensions/midi/ui/panel.js')
+      const { gestureTracks, tracksGesture } = await import('../src/lib/gesture-tracks.js')
       const hydra = await createHydra({ canvas, width: W, height: H, detectAudio: false, makeGlobal: true, numOutputs: 5, filter: 'linear', float: q.get('float') !== '0', useWGSL: mode === 'gpu' })
       window.__hydra = hydra
       if (hydra._vertexResizeObserver) { hydra._vertexResizeObserver.disconnect(); delete hydra._vertexResizeObserver }   // the window may change; the loops do not
@@ -621,6 +622,28 @@
         return m
       }
       const removeMacro = (slot) => { auto.macros = auto.macros.filter(m => m.slot !== slot) }
+      // A gesture's moves changed where it stands (an edit on the strips, an undo): it keeps its slot, its name and,
+      // if it is looping, its place in the lap. Edits are undone here, not in the strips: 50 steps, over every slot.
+      const setGesture = (m, g) => {
+        m.events = g.events.filter(e => flat[e[1]]); m.len = g.len; m.keys = new Set(m.events.map(e => e[1]))
+        if (m.running) m.ph = (performance.now() - m.t0) % m.len
+      }
+      const gestUndo = [], gestRedo = []
+      const gestureAt = (slot) => { const m = macroAt(slot); return m && m.kind === 'gesture' ? m : null }
+      const editGesture = (m, g, label) => {
+        if (!g.events.length || !(g.len >= 50)) { say(`macro ${m.slot}: that would leave nothing (delete takes a macro out)`); return false }
+        gestUndo.push({ slot: m.slot, events: m.events, len: m.len }); if (gestUndo.length > 50) gestUndo.shift()
+        gestRedo.length = 0
+        setGesture(m, g); say(`macro ${m.slot} ${m.name}: ${label}`)
+        return true
+      }
+      const stepGesture = (from, to, word) => {
+        const u = from.pop(); if (!u) return null
+        const m = gestureAt(u.slot); if (!m) { say(`${word}: slot ${u.slot} no longer holds that gesture`); return null }
+        to.push({ slot: m.slot, events: m.events, len: m.len })
+        setGesture(m, u); say(`macro ${m.slot} ${m.name}: ${word}`)
+        return m
+      }
       const toggleMacro = (slot, restart) => {
         if (auto.rec) { stopRec(slot); return }   // while recording, a slot's key or push ends the take into that slot
         const m = macroAt(slot); if (!m) { say(`macro slot ${slot} is empty`); return }
@@ -676,7 +699,7 @@
       let macroWin = null   // { closed, close(), focus() }: the pop-up window, or a stand-in for the box
       const openMacroWindow = () => {
         if (macroWin && !macroWin.closed) { macroWin.focus(); return }
-        const win = window.open('', 'herder-macros-' + PAGE_ID, 'width=760,height=640')
+        const win = window.open('', 'herder-macros-' + PAGE_ID, 'width=900,height=860')
         const d = win ? win.document : document
         let root
         if (win) {
@@ -686,7 +709,7 @@
           root = d.createElement('div')
           root.style.cssText = 'position: fixed; right: 8px; top: 8px; width: 800px; max-width: calc(100vw - 32px); max-height: 80vh; overflow: auto; z-index: 10; padding: 8px; background: rgba(17,17,17,0.92); border: 1px solid #444; color: #ccc; font: 12px monospace;'
           d.body.appendChild(root)
-          macroWin = { closed: false, close () { this.closed = true; root.remove() }, focus () {} }
+          macroWin = { closed: false, close () { this.closed = true; closeGraph(); root.remove() }, focus () {} }
           say('pop-ups are blocked, so the macros are in a box over the picture (m closes it)')
         }
         root.setAttribute('data-box', 'macros')
@@ -694,10 +717,24 @@
           [data-box] table { border-collapse: collapse; width: 100%; } [data-box] td, [data-box] th { padding: 2px 6px; text-align: left; border-bottom: 1px solid #222; white-space: nowrap; }
           [data-box] button, [data-box] input, [data-box] select, [data-box] textarea { font: inherit; background: #1a1a1a; color: #ddd; border: 1px solid #444; } [data-box] button { cursor: pointer; }
           [data-box] .on { color: #fd6; } [data-box] .err { color: #f88; white-space: normal; } [data-box] textarea { width: 100%; height: 12em; box-sizing: border-box; } [data-box] .dim { color: #777; }
+          [data-box] .gh { padding: 3px 0; white-space: nowrap; overflow: hidden; } [data-box] .gh button { margin-right: 4px; } [data-box] .gh button.on { background: #6cf; border-color: #6cf; color: #111; } [data-box] .gh button:disabled { color: #555; cursor: default; }
+          [data-box] [data-id="graphbox"] { margin: 6px 0; border: 1px solid #333; background: #1c1c1c; }
         </style>
         <div class="dim">option-1 .. option-0 run or stop slots 1 to 10 (shift restarts; while recording a gesture, they end it into that slot); the EC4's MACR pushes do all 16; G stops everything. Saved with a patch (w).</div>
         <table><thead><tr><th>slot</th><th>name</th><th>kind</th><th>state</th><th></th></tr></thead><tbody data-id="rows"></tbody></table>
-        <p>edit shows any macro as text. Code: the body of a generator. <span class="dim">yield 2 waits two seconds, a bare yield one frame. herder.apply(patch), herder.glideTo('CAMA.ROT', 90, 5), herder.k['SWCH.XFAD'](), and all of Hydra are in reach. A gesture or a sequence is JSON: events are [milliseconds, knob, value], steps are partial patches with a wait.</span></p>
+        <div data-id="graphbox" style="display: none">
+          <div class="gh">&nbsp;<span data-id="gname" class="on"></span>
+            <button data-id="gdraw" title="The brush: a drag in a strip draws the curve, replacing what was under the stroke. Off: a drag selects, and option-drag draws">draw</button>
+            <button data-id="gcut" title="A stretch of one knob selected: its value holds across it. A stretch of time selected in the ruler: it is cut out of every knob and the rest closes up (Delete)">cut out</button>
+            <button data-id="gcrop" title="Keep only the selected stretch of time, in every knob">crop</button>
+            <button data-id="gundo" title="Undo the last change made here">undo</button>
+            <button data-id="gredo">redo</button>
+            <button data-id="gfit" title="The whole gesture in view">fit</button>
+            <span class="dim">drag: select (ruler = every knob) · option-drag: draw · drag a point: move it · drag up or down in a selection: raise or lower it · drag a strip's bar: slide it · drag the ends: trim</span>
+          </div>
+          <div data-id="graph"></div>
+        </div>
+        <p>edit shows any macro as text, and a gesture as strips above: one a knob, to trim, cut, slide and redraw. Code: the body of a generator. <span class="dim">yield 2 waits two seconds, a bare yield one frame. herder.apply(patch), herder.glideTo('CAMA.ROT', 90, 5), herder.k['SWCH.XFAD'](), and all of Hydra are in reach. A gesture or a sequence is JSON: events are [milliseconds, knob, value], steps are partial patches with a wait.</span></p>
         <div>slot <select data-id="slot"></select> name <input data-id="name" size="18" /> <label><input type="checkbox" data-id="loop" /> start over when it ends</label>
           <button data-id="put">put in slot and run</button> <span data-id="msg" class="err"></span></div>
         <textarea data-id="code" spellcheck="false">while (true) {
@@ -714,10 +751,71 @@
         // The box follows the slot chosen, unless it holds typing that has not been put anywhere: then it is left
         // alone and the message says what the slot holds. An empty slot leaves the text too, which is how a macro is copied.
         let dirty = false
-        const load = (m) => { $('slot').value = m.slot; $('name').value = m.name; $('loop').checked = !!m.loop; $('code').value = m.kind === 'code' ? m.code : macroText(m); $('msg').textContent = ''; dirty = false }
+        const load = (m) => { $('slot').value = m.slot; $('name').value = m.name; $('loop').checked = !!m.loop; $('code').value = m.kind === 'code' ? m.code : macroText(m); $('msg').textContent = ''; dirty = false; showGraph(m.slot) }
         $('code').addEventListener('input', () => { dirty = true })
+        // ---- a gesture as strips: the timeline hyg edits parm takes on (~/hydrastuff/strips), here for the gesture in
+        // the slot chosen. One strip a knob. The timeline works out an edit and reports it; the gesture is changed where
+        // it stands (it goes on looping) and the undo is the page's. Turn a knob the gesture is moving and its strip
+        // goes, as its moves do. The text box below follows, unless it holds typing of its own.
+        let tl = null, tlSlot = 0, tlSig = null, tlLen = 0, tlRaf = 0, tlTool = 'select', tlLoading = false
+        const knobInfo = (k) => { const c = flat[k].config; return { min: c.min, max: c.max, int: !!(c.steps && c.steps <= 12) } }
+        const graphButtons = () => {
+          const sl = tl && tl.getSelection()
+          $('gdraw').className = tlTool === 'draw' ? 'on' : ''
+          $('gcut').disabled = !sl; $('gcrop').disabled = !sl; $('gcut').textContent = sl && sl.ids ? 'flatten' : 'cut out'
+          $('gundo').disabled = !gestUndo.length; $('gredo').disabled = !gestRedo.length
+        }
+        const drawGraph = (fit) => {
+          const m = gestureAt(tlSlot)
+          $('graphbox').style.display = m ? '' : 'none'
+          if (!m) { tlSig = null; if (tl) { tl.setPlayhead(null); tl.setTracks([], { fit: false }) } return }
+          $('gname').textContent = `slot ${m.slot} ${m.name}: ${(m.len / 1000).toFixed(2)} s, ${m.keys.size} ${m.keys.size === 1 ? 'knob' : 'knobs'}`
+          if (!tl) return
+          tl.setTracks(gestureTracks(m, knobInfo), { fit }); tlSig = m.events; tlLen = m.len
+          graphButtons()
+        }
+        const textFollows = (m) => { if (!dirty && +$('slot').value === m.slot) $('code').value = macroText(m) }
+        const graphEdit = ({ label, tracks }) => {
+          const m = gestureAt(tlSlot)
+          if (m && editGesture(m, tracksGesture(tracks), label)) textFollows(m)
+          drawGraph(false)
+        }
+        const playhead = () => {
+          tlRaf = 0
+          if (!tl || macroWin.closed) return
+          const m = gestureAt(tlSlot)
+          tl.setPlayhead(m && m.running && m.len > 0 ? ((performance.now() - m.t0) % m.len) / 1000 : null)
+          tlRaf = tl.window.requestAnimationFrame(playhead)
+        }
+        function closeGraph () {
+          if (!tl) return
+          try { tl.window.cancelAnimationFrame(tlRaf) } catch (e) { /* its window has gone */ }
+          try { tl.destroy() } catch (e) { /* so has its canvas */ }
+          tl = null
+        }
+        function showGraph (slot) {
+          const fresh = slot !== tlSlot
+          tlSlot = slot
+          drawGraph(fresh)
+          if (tl || tlLoading || !gestureAt(slot)) return
+          tlLoading = true
+          import('strips').then((lib) => {
+            tlLoading = false
+            if (macroWin.closed || tl) return
+            tl = lib.createTimeline($('graph'), { ruler: lib.secondsRuler(), onEdit: graphEdit, onSelection: graphButtons, tool: tlTool })
+            window.herderGraph = tl   // for the console and for tests
+            drawGraph(true); playhead()
+          }).catch((e) => { tlLoading = false; console.warn('[herder] the strips would not load', e); $('gname').textContent = 'the strips would not load: the text below still edits it' })
+        }
+        $('gdraw').onclick = () => { tlTool = tlTool === 'draw' ? 'select' : 'draw'; if (tl) tl.setTool(tlTool); graphButtons() }
+        $('gcut').onclick = () => { if (tl) tl.deleteSelection() }
+        $('gcrop').onclick = () => { if (tl) tl.cropToSelection() }
+        $('gfit').onclick = () => { if (tl) tl.zoomFit() }
+        $('gundo').onclick = () => { const m = stepGesture(gestUndo, gestRedo, 'undone'); if (m) { if (m.slot !== tlSlot) showGraph(m.slot); else drawGraph(false); textFollows(m) } graphButtons() }
+        $('gredo').onclick = () => { const m = stepGesture(gestRedo, gestUndo, 'redone'); if (m) { if (m.slot !== tlSlot) showGraph(m.slot); else drawGraph(false); textFollows(m) } graphButtons() }
         $('slot').onchange = () => {
           const m = macroAt(+$('slot').value)
+          showGraph(+$('slot').value)
           if (!m) { $('msg').textContent = ''; return }
           if (dirty) $('msg').textContent = `slot ${m.slot} holds "${m.name}": put replaces it, edit loads it (your text is kept)`
           else load(m)
@@ -758,9 +856,12 @@
             if (!auto.macros.length) { const tr = d.createElement('tr'); const td = d.createElement('td'); td.colSpan = 5; td.className = 'dim'; td.textContent = 'no macros yet: record a gesture (g), open a patch with a sequence, or put a code macro in a slot below'; tr.appendChild(td); $('rows').appendChild(tr) }
           }
           for (const td of root.querySelectorAll('td[data-slot]')) { const m = macroAt(+td.dataset.slot); if (m) td.textContent = state(m) }
+          const g = gestureAt(tlSlot)   // the strips follow what happens to the gesture elsewhere: a hand on a knob, a new take, put, delete
+          if ((g ? g.events : null) !== tlSig || (g && g.len !== tlLen)) { if (g && !tl) showGraph(tlSlot); else drawGraph(false); if (g) textFollows(g) }
         }
         draw(true)
-        const timer = setInterval(() => { if (macroWin.closed) clearInterval(timer); else draw(false) }, 250)
+        const timer = setInterval(() => { if (macroWin.closed) { clearInterval(timer); closeGraph() } else draw(false) }, 250)
+        { const first = auto.macros.find(m => m.kind === 'gesture'); if (first && !macroAt(+$('slot').value)) showGraph(first.slot) }   // a gesture there is: its strips are up at once
         if (win) forwardKeys(d)
       }
       window.addEventListener('pagehide', () => { try { if (macroWin && !macroWin.closed) macroWin.close() } catch (e) {} try { if (popup && !popup.closed) popup.close() } catch (e) {} try { midi.close() } catch (e) {} })   // close: the XL3 leaves DAW mode, the nano's lamps go back to its own

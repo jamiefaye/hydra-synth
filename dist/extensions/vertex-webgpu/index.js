@@ -10364,6 +10364,18 @@ class OutputWgsl {
   }
   // Register a sprite at a given level (parallel to WebGL Output.registerSprite)
   async registerSprite(spriteLevel, config) {
+    const owner = this._ownerNow ? this._ownerNow() : null;
+    if (!this.pendingOwners) this.pendingOwners = /* @__PURE__ */ new Map();
+    this.pendingOwners.set(owner, (this.pendingOwners.get(owner) || 0) + 1);
+    try {
+      return await this._registerSprite(spriteLevel, config, owner);
+    } finally {
+      const n = this.pendingOwners.get(owner) - 1;
+      if (n > 0) this.pendingOwners.set(owner, n);
+      else this.pendingOwners.delete(owner);
+    }
+  }
+  async _registerSprite(spriteLevel, config, owner) {
     const { passes, vertexData, blendMode = "normal", primitive = "triangles", sprite = null, enabled = true } = config;
     const pass = passes[0];
     let rawVerts = null;
@@ -10491,6 +10503,7 @@ class OutputWgsl {
       return false;
     }
     if (swapped) this.sprites.set(spriteLevel, {
+      owner,
       enabled,
       // a level can be switched off and on without touching its pipeline: enableSprite / disableSprite
       passes,
@@ -12420,7 +12433,16 @@ function sample(st, seconds, loop) {
   };
   let v2;
   let done = false;
-  if (!loop || n < 2 || !(L > 0)) {
+  if (loop && loop.span > 0) {
+    const S = Math.max(loop.span * st.rate, end);
+    const k = Math.floor(t / S);
+    const p = t - k * S;
+    if (loop.count && k >= loop.count) {
+      v2 = V[n - 1];
+      done = true;
+    } else if (k > 0 && p < t0) v2 = between(V[n - 1], V[0], t0 > 0 ? p / t0 : 1, st.glide);
+    else v2 = once(p);
+  } else if (!loop || n < 2 || !(L > 0)) {
     v2 = once(t);
     done = t >= end;
   } else if (loop === "bounce") {
@@ -12448,10 +12470,28 @@ function sample(st, seconds, loop) {
   }
   return [st.a * v2 + st.b, done];
 }
-function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {}) {
+function createPlay({ now, bpm = () => 60, beat = null, warn = (...a2) => console.warn("[play]", ...a2) } = {}) {
   if (!isFn(now)) throw new Error("createPlay needs now(): the clock, in seconds");
   const players = /* @__PURE__ */ new Set();
   const cues = /* @__PURE__ */ new Map();
+  const tempo = () => {
+    const b = Number(bpm());
+    return b > 0 ? b : 60;
+  };
+  const beatNow = () => isFn(beat) ? beat() : now() * tempo() / 60;
+  let making = null;
+  let evaluation = 0;
+  let acting = null;
+  const cueWatchers = /* @__PURE__ */ new Set();
+  const tellCue = (n, what) => {
+    for (const fn of [...cueWatchers]) {
+      try {
+        fn(n, what);
+      } catch (err) {
+        warn("a cue watcher threw", err);
+      }
+    }
+  };
   function param(value = 0) {
     const p = () => p.value;
     p.value = value;
@@ -12506,7 +12546,13 @@ function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {
     return s;
   }
   function step(p) {
-    const t = now() - p.start;
+    let t = now() - p.start;
+    if (p.phrase && p.phrase.beats) {
+      const n = now();
+      p.pos += (n - p.at) * p.phrase.span / (p.phrase.beats * 60 / tempo());
+      p.at = n;
+      t = p.pos;
+    }
     const [raw, done] = p.series.sample(t, p.how);
     let out = raw;
     if (p.fn) {
@@ -12546,10 +12592,14 @@ function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {
       dest = s.param;
     }
     const p = {
+      owner: acting ?? evaluation,
       series: s,
       dest,
       fn: isFn(fn) ? fn : null,
       start: now(),
+      at: now(),
+      pos: 0,
+      phrase: null,
       how: s.loops(),
       done: false,
       stopped: false,
@@ -12575,31 +12625,104 @@ function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {
       for (const q of players) if (q.dest === dest) q.stop();
     }
     players.add(p);
-    step(p);
+    if (making) making.push(p);
+    else step(p);
     return p;
   }
   function tick() {
+    for (const [n, c] of cues) if (c.due !== null && beatNow() >= c.due) {
+      c.due = null;
+      launch(n, c);
+    }
     for (const p of [...players]) if (!p.done) step(p);
   }
-  function cue(n, thing) {
+  function cue(n, thing, options) {
     let c = cues.get(n);
-    if (!c) cues.set(n, c = { presses: 0, handler: null });
-    if (thing !== void 0) c.handler = thing;
+    if (!c) cues.set(n, c = { presses: 0, handler: null, opts: {}, live: [], due: null, owner: acting ?? evaluation });
+    if (thing !== void 0) {
+      c.owner = acting ?? evaluation;
+      const was = c.live.some((p) => !p.done);
+      for (const p of c.live) p.stop();
+      c.live = [];
+      if (was) tellCue(n, "stop");
+      c.handler = thing;
+      c.opts = options && typeof options === "object" ? options : {};
+      c.due = null;
+    }
     const seen = c.presses;
     return { cue: n, ready: () => c.presses > seen && { cue: n } };
   }
-  function press(n) {
-    const c = cues.get(n);
-    if (!c) return false;
+  function launch(n, c) {
     c.presses++;
     const h = c.handler;
+    const o = c.opts;
+    const made = making = [];
+    const was = acting;
+    acting = c.owner;
     try {
       if (h && h.isSeries) h.fire();
       else if (isFn(h)) h(n);
     } catch (err) {
       warn("cue " + n + " threw", err);
     }
+    acting = was;
+    making = null;
+    const span = Math.max(0, ...made.map((p) => p.series.duration));
+    const beats = o.beats > 0 ? o.beats : 0;
+    if (span > 0 && (o.loop || beats)) {
+      for (const p of made) {
+        p.phrase = { span, beats };
+        if (o.loop) p.how = { span, count: o.loop === true ? 0 : Number(o.loop) || 0 };
+        else if (beats) p.how = { span, count: 1 };
+      }
+    }
+    c.live = made;
+    for (const p of made) if (!p.done) step(p);
+    tellCue(n, "start");
+  }
+  function press(n, { immediate = false } = {}) {
+    const c = cues.get(n);
+    if (!c) return false;
+    const o = c.opts;
+    if (o.loop && (c.due !== null || c.live.some((p) => !p.done))) {
+      const was = c.live.some((p) => !p.done);
+      c.due = null;
+      for (const p of c.live) p.stop();
+      c.live = [];
+      if (was) tellCue(n, "stop");
+      return true;
+    }
+    const q = o.quant > 0 && !immediate ? o.quant : 0;
+    if (q) {
+      const b = beatNow();
+      const next = Math.ceil(b / q - 1e-6) * q;
+      if (next > b + 1e-6) {
+        c.due = next;
+        return true;
+      }
+    }
+    launch(n, c);
     return true;
+  }
+  function song(what) {
+    for (const [n, c] of cues) {
+      if (c.opts.quant !== "song") continue;
+      const was = c.live.some((p) => !p.done);
+      for (const p of c.live) p.stop();
+      c.live = [];
+      c.due = null;
+      if (what === "start") launch(n, c);
+      else if (was) tellCue(n, "stop");
+    }
+  }
+  function onCue(fn) {
+    cueWatchers.add(fn);
+    return () => cueWatchers.delete(fn);
+  }
+  function state(n) {
+    const c = cues.get(n);
+    if (!c) return false;
+    return c.due !== null ? "waiting" : c.live.some((p) => !p.done) ? "playing" : false;
   }
   function onKey(e) {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return false;
@@ -12619,12 +12742,36 @@ function createPlay({ now, warn = (...a2) => console.warn("[play]", ...a2) } = {
   }
   function stopAll() {
     for (const p of [...players]) p.stop();
+    for (const c of cues.values()) {
+      c.due = null;
+      c.live = [];
+    }
   }
   function reset2() {
     stopAll();
     cues.clear();
   }
-  return { series, param, play, cue, press, onKey, attachKeys, tick, stopAll, reset: reset2, players, cues };
+  function begin() {
+    return ++evaluation;
+  }
+  const owner = () => acting ?? evaluation;
+  function sweep(live) {
+    const gone = /* @__PURE__ */ new Set();
+    for (const p of players) if (p.owner !== evaluation && !live.has(p.owner)) gone.add(p.owner);
+    for (const c of cues.values()) if (c.owner !== evaluation && !live.has(c.owner)) gone.add(c.owner);
+    for (const o of gone) retire(o);
+  }
+  function retire(o) {
+    for (const p of [...players]) if (p.owner === o) p.stop();
+    for (const [n, c] of [...cues]) {
+      if (c.owner !== o) continue;
+      const was = c.live.some((p) => !p.done);
+      for (const p of c.live) p.stop();
+      cues.delete(n);
+      if (was) tellCue(n, "stop");
+    }
+  }
+  return { series, param, play, cue, press, onCue, song, state, onKey, attachKeys, tick, stopAll, reset: reset2, begin, owner, sweep, players, cues, beat: beatNow };
 }
 const HALF_FLOAT_EXTENSIONS = ["OES_texture_half_float", "OES_texture_half_float_linear", "EXT_color_buffer_half_float"];
 let warnedNoHalfFloat = false;
@@ -25466,7 +25613,17 @@ async function createHydra$1({
     _time: 0
   };
   ArrayUtils.init();
-  const playLib = hydra.playLib = createPlay({ now: () => hydra.synth.time, warn: (...a2) => console.warn("[hydra]", ...a2) });
+  const playLib = hydra.playLib = createPlay({
+    now: () => hydra.synth.time,
+    bpm: () => hydra.synth.bpm,
+    // the beat cues are quantised to: a song's, while a MIDI clock is followed (the midi extension sets hydra.clock), else Hydra's own
+    beat: () => {
+      const c = hydra.clock;
+      const t = typeof performance !== "undefined" ? performance.now() : 0;
+      return c && c.following(t) ? c.beat(t) : hydra.synth.time * hydra.synth.bpm / 60;
+    },
+    warn: (...a2) => console.warn("[hydra]", ...a2)
+  });
   Object.assign(hydra.synth, { series: playLib.series, param: playLib.param, play: playLib.play, cue: playLib.cue, any, all });
   hydra._detachCueKeys = playLib.attachKeys(typeof document !== "undefined" ? document : null);
   const precisionOptions = ["lowp", "mediump", "highp"];
@@ -25769,7 +25926,8 @@ async function createHydra$1({
     keys.push("_h");
     values.push(h);
     hydra._stepping = false;
-    playLib.reset();
+    for (const out of hydra.o) if (out && !out._ownerNow) out._ownerNow = hydra.playLib.owner;
+    playLib.begin();
     try {
       const fn = new GeneratorFunction(...keys, "{" + code + "\n}");
       hydra.generatorFunction = fn(...values);
@@ -25783,12 +25941,27 @@ async function createHydra$1({
     try {
       const reply = await gen.next();
       if (hydra.generatorFunction === gen) hydra._planNext(reply);
+      hydra.sweepPlay();
     } catch (err) {
       const line2 = sketchLine(err, code);
       console.error("[hydra] Error running the sketch" + (line2 ? ` (line ${line2})` : "") + ":", err);
       if (hydra.generatorFunction === gen) delete hydra.generatorFunction;
       throw err;
     }
+  };
+  hydra.sweepPlay = function() {
+    const live = /* @__PURE__ */ new Set();
+    for (const out of hydra.o) {
+      if (!out) continue;
+      if (!out._ownerNow) out._ownerNow = hydra.playLib.owner;
+      if (out.sprites) {
+        for (const sp of out.sprites.values()) if (sp && sp.owner != null) live.add(sp.owner);
+      }
+      if (out.pendingOwners) {
+        for (const o of out.pendingOwners.keys()) if (o != null) live.add(o);
+      }
+    }
+    hydra.playLib.sweep(live);
   };
   hydra.sketchLine = (err) => sketchLine(err, hydra.lastCode);
   hydra.generatorTick = function() {
@@ -25907,6 +26080,7 @@ function createTick(hydra) {
     if (hydra.makeGlobal && typeof window !== "undefined") {
       window.time = hydra.synth.time;
     }
+    hydra.sweepPlay();
     hydra.playLib.tick();
     if (hydra.generatorTick) hydra.generatorTick();
     if (hydra.synth.update) hydra.synth.update(dt);
@@ -27045,6 +27219,7 @@ function normalizeVertexOption(value, defaultValue) {
   return value;
 }
 Output.prototype.registerSprite = function(spriteLevel, config) {
+  const owner = this._ownerNow ? this._ownerNow() : null;
   const { passes, vertexData, blendMode = "normal", vertexOptions = null, primitive = "triangles", sprite = null, enabled = true } = config;
   const pass = passes[0];
   const self2 = this;
@@ -27589,6 +27764,7 @@ Output.prototype.registerSprite = function(spriteLevel, config) {
     };
   }
   const previous = this.sprites.get(spriteLevel);
+  spriteConfig.owner = owner;
   this.sprites.set(spriteLevel, spriteConfig);
   if (previous && previous !== spriteConfig) this._destroySprite(previous);
   return true;

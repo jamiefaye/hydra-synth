@@ -10282,6 +10282,7 @@ ${shaderInfo.glslFunctions.map((transform) => {
     return value;
   }
   Output.prototype.registerSprite = function(spriteLevel, config) {
+    const owner = this._ownerNow ? this._ownerNow() : null;
     const { passes, vertexData, blendMode = "normal", vertexOptions = null, primitive = "triangles", sprite = null, enabled = true } = config;
     const pass = passes[0];
     const self2 = this;
@@ -10826,6 +10827,7 @@ ${shaderInfo.glslFunctions.map((transform) => {
       };
     }
     const previous = this.sprites.get(spriteLevel);
+    spriteConfig.owner = owner;
     this.sprites.set(spriteLevel, spriteConfig);
     if (previous && previous !== spriteConfig) this._destroySprite(previous);
     return true;

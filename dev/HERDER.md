@@ -239,6 +239,23 @@ that has not been put anywhere (then it is kept, and `put` replaces the slot); a
 which is how a macro is copied. It is a window of its
 own, or a box over the picture if pop-ups are blocked.
 
+**A gesture as strips.** `edit` on a gesture (or choosing its slot) also shows it above the text box as
+strips on a timeline, one strip a knob, with a red line where the loop is now. It is the editor hyg uses
+for parm takes, and the gesture goes on looping while you change it:
+
+- drag in a strip to select a stretch of that knob; drag in the ruler to select a stretch of time in every knob
+- `cut out` (Delete): a stretch of time is taken out of every knob and the rest closes up, so the loop gets
+  shorter; a stretch of one knob is flattened instead (`flatten`), its value holding across it
+- `crop` keeps only the selected time
+- drag the lines at the two ends to trim; drag the bar along a strip's top to slide that knob against the others
+- drag a point to move it; drag up or down inside a selection to raise or lower that stretch
+- `draw` (or option-drag) is a brush: draw the curve you want over what was there
+- `undo` and `redo` take back and restore changes made here, fifty deep; `fit` shows the whole gesture
+
+Each strip runs from the start of the loop to its end, holding the knob's last value over the join, which
+is what a loop plays. A knob you turn by hand still drops out of the gesture, and its strip goes with it.
+The text box follows the strips unless it holds typing of your own. Sequences and code stay as text.
+
 **Glides.** With GLID above 0 an opened patch arrives over that many seconds instead of at once; a
 file's own `"glide": 4` wins over the knob. Rotation takes the short way round, zoom and gain move in
 ratio, switches jump.
