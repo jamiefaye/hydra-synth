@@ -177,9 +177,12 @@ class HydraRenderer {
     // this.synth.update = (dt) => {}
     this.sandbox.set('update', (dt) => {})
     this.sandbox.set('afterUpdate', (dt) => {})
-    // Reset time so animations start fresh
+    // Sketch time starts again: the clock at 0 and running at its own rate. (A sketch's `speed`
+    // belongs to the sketch; left standing it slowed whatever came after the hush.)
     this.synth.time = 0
     this.sandbox.set('time', 0)
+    this.synth.speed = 1
+    this.sandbox.set('speed', 1)
   }
 
   loadScript(url = "") {
@@ -341,7 +344,7 @@ class HydraRenderer {
     this.sandbox.tick()
     if(this.detectAudio === true) this.synth.a.tick()
   //  let updateInterval = 1000/this.synth.fps // ms
-    this.sandbox.set('time', this.synth.time += dt * 0.001 * this.synth.speed)
+    this.sandbox.set('time', this.synth.time += dt * 0.001 * this.synth.speed * (this.rate ?? 1))   // rate: the host's (a show's), 1 unless set
     this.timeSinceLastUpdate += dt
     if(!this.synth.fps || this.timeSinceLastUpdate >= 1000/this.synth.fps) {
     //  console.log(1000/this.timeSinceLastUpdate)

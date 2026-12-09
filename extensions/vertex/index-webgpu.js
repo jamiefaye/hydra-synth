@@ -313,6 +313,13 @@ function patchHush(hydra) {
       hydra.sandbox.set('update', (dt) => {})
       hydra.sandbox.set('afterUpdate', (dt) => {})
     }
+    // Sketch time starts again, as in the core's hush(): the clock at 0, running at speed 1
+    hydra.synth.time = 0
+    hydra.synth.speed = 1
+    if (hydra.sandbox) {
+      hydra.sandbox.set('time', 0)
+      hydra.sandbox.set('speed', 1)
+    }
   }
 
   if (hydra.sandbox) {

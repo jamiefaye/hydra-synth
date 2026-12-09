@@ -278,8 +278,13 @@ export async function createHydra({
     // Reset user callbacks (matches fork behavior)
     hydra.synth.update = (dt) => {}
     hydra.synth.afterUpdate = (dt) => {}
-    // Reset time so animations start fresh
+    // Sketch time starts again: the clock at 0 and running at its own rate. A sketch's `speed`
+    // belongs to the sketch (left standing it slowed whatever came after the hush, a baked take
+    // included). The show's time (how long a scene stays, when its cues are pressed) is the host's
+    // and the wall clock's: nothing here touches it. bpm is left alone: the tempo is the show's.
     hydra.synth.time = 0
+    hydra.synth.speed = 1
+    if (hydra.makeGlobal && typeof window !== 'undefined') { window.time = 0; window.speed = 1 }
   }.bind(hydra)
 
   hydra.synth.update = (dt) => {}
@@ -739,7 +744,9 @@ function initSources(hydra, numSources) {
 
 function createTick(hydra) {
   return function tick(dt) {
-    hydra.synth.time += dt * 0.001 * hydra.synth.speed
+    // sketch time: the frame's time at the show's rate (hydra.rate, the host's: a show played slow
+    // or fast; 1 unless a player sets it) and the sketch's own speed. hush() resets speed, never rate
+    hydra.synth.time += dt * 0.001 * hydra.synth.speed * (hydra.rate ?? 1)
     hydra.synth.stats.fps = Math.round(1000 / dt)
 
     // Update window.time for legacy global access (like vanilla Hydra does via sandbox.set)
