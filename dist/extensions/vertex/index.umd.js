@@ -12839,6 +12839,12 @@ ${shaderInfo.glslFunctions.map((transform) => {
         hydra.sandbox.set("afterUpdate", (dt) => {
         });
       }
+      hydra.synth.time = 0;
+      hydra.synth.speed = 1;
+      if (hydra.sandbox) {
+        hydra.sandbox.set("time", 0);
+        hydra.sandbox.set("speed", 1);
+      }
     };
     if (hydra.sandbox) {
       hydra.sandbox.set("hush", hydra.hush);

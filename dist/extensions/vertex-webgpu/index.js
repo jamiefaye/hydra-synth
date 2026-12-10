@@ -12728,7 +12728,7 @@ function createPlay({ now, bpm = () => 60, beat = null, warn = (...a2) => consol
     if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return false;
     const m = /^Digit(\d)$/.exec(e.code || "");
     if (!m) return false;
-    const n = (+m[1] || 10) + (e.shiftKey ? 10 : 0);
+    const n = +m[1] + (e.shiftKey ? 10 : 0);
     if (!press(n)) return false;
     if (e.preventDefault) e.preventDefault();
     if (e.stopPropagation) e.stopPropagation();
@@ -25728,6 +25728,11 @@ async function createHydra$1({
     hydra.synth.afterUpdate = (dt) => {
     };
     hydra.synth.time = 0;
+    hydra.synth.speed = 1;
+    if (hydra.makeGlobal && typeof window !== "undefined") {
+      window.time = 0;
+      window.speed = 1;
+    }
   }).bind(hydra);
   hydra.synth.update = (dt) => {
   };
@@ -26075,7 +26080,7 @@ function initSources(hydra, numSources) {
 }
 function createTick(hydra) {
   return function tick(dt) {
-    hydra.synth.time += dt * 1e-3 * hydra.synth.speed;
+    hydra.synth.time += dt * 1e-3 * hydra.synth.speed * (hydra.rate ?? 1);
     hydra.synth.stats.fps = Math.round(1e3 / dt);
     if (hydra.makeGlobal && typeof window !== "undefined") {
       window.time = hydra.synth.time;
@@ -28268,6 +28273,12 @@ function patchHush(hydra) {
       });
       hydra.sandbox.set("afterUpdate", (dt) => {
       });
+    }
+    hydra.synth.time = 0;
+    hydra.synth.speed = 1;
+    if (hydra.sandbox) {
+      hydra.sandbox.set("time", 0);
+      hydra.sandbox.set("speed", 1);
     }
   };
   if (hydra.sandbox) {
