@@ -162,7 +162,9 @@ test('cues: a key fires a series or a function, and is a wait', () => {
   assert.deepEqual(key('Digit1', { altKey: false }), [false, false])
   assert.deepEqual(key('Digit1', { metaKey: true }), [false, false])
   assert.deepEqual(key('KeyQ'), [false, false])
-  cue(10); assert.deepEqual(key('Digit0'), [true, true])             // 0 is ten
+  cue(10); assert.deepEqual(key('Digit0'), [false, false])           // 0 is cue 0, and nobody listens there yet
+  assert.deepEqual(key('Digit0', { shiftKey: true }), [true, true])  // ten is Shift + 0
+  const zero = []; cue(0, (n) => zero.push(n)); assert.deepEqual(key('Digit0'), [true, true]); assert.deepEqual(zero, [0])
   const w = cue(1)
   assert.equal(w.ready(), false)
   press(1); assert.deepEqual(w.ready(), { cue: 1 })

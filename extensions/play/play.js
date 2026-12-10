@@ -325,12 +325,12 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     return c.due !== null ? 'waiting' : c.live.some(p => !p.done) ? 'playing' : false
   }
 
-  /** Alt+1..9, 0 are cues 1..10 (Shift: 11..20), by the physical key. A key no cue listens for passes through. */
+  /** Alt+0..9 are cues 0..9 and with Shift 10..19 (Shift+Alt+0 is cue 10), by the physical key. A key no cue listens for passes through. (Until 2026-12-10 Alt+0 was cue 10 and there was no key for cue 0.) */
   function onKey (e) {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return false
     const m = /^Digit(\d)$/.exec(e.code || '')
     if (!m) return false
-    const n = (+m[1] || 10) + (e.shiftKey ? 10 : 0)
+    const n = +m[1] + (e.shiftKey ? 10 : 0)
     if (!press(n)) return false
     if (e.preventDefault) e.preventDefault()
     if (e.stopPropagation) e.stopPropagation()
