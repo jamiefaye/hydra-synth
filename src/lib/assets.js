@@ -9,7 +9,7 @@
 // blob of this page's own, which no cross-origin rule applies to; one it does not have is loaded
 // from the URL as written, as before. Nothing here ever throws into a loader: show must go on.
 //
-//   assets.put(key, blob, { name })     keep a file under the name sketches will use for it
+//   assets.put(key, blob, { name, added, type })   keep a file under the name sketches will use for it
 //   assets.addFiles(fileList)           dropped or picked files, each under its own file name
 //   assets.list()                       [{ key, name, type, size, added }]
 //   assets.remove(key) / assets.clear()
@@ -169,11 +169,11 @@ export function createAssets ({
     return netFetch(await resolve(url, kind))
   }
 
-  async function put (key, blob, { name } = {}) {
+  async function put (key, blob, { name, added, type } = {}) {
     key = keyOf(key)
     if (!key || !blob) return null
     await load()
-    const meta = { key, name: name || baseOf(key) || key, type: blob.type || '', size: blob.size || 0, added: now() }
+    const meta = { key, name: name || baseOf(key) || key, type: type || blob.type || '', size: blob.size || 0, added: added || now() }
     await store.put({ ...meta, blob })
     index.set(key, meta)
     const old = urls.get(key); if (old) { urls.delete(key); try { dropUrl(old) } catch (e) { /* gone already */ } }

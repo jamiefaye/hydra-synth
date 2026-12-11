@@ -28,6 +28,12 @@
     "./src/lib/assets.js": {
       "import": "./src/lib/assets.js"
     },
+    "./src/lib/asset-pack.js": {
+      "import": "./src/lib/asset-pack.js"
+    },
+    "./src/lib/zip.js": {
+      "import": "./src/lib/zip.js"
+    },
     "./extensions/inact": {
       "import": "./extensions/inact/index.js"
     },
