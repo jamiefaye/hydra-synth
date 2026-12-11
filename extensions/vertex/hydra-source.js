@@ -1,5 +1,6 @@
 import Webcam from '../../src/lib/webcam.js'
 import Screen from '../../src/lib/screenmedia.js'
+import { assets } from '../../src/lib/assets.js'
 
 class HydraSource {
   constructor ({ regl, wgsl, hydraSynth, width, height, chanNum, pb, label = ""}) {
@@ -155,7 +156,9 @@ class HydraSource {
       this.dynamic = true
       this.active = true;
     })
-    vid.src = url
+    // the local store first (src/lib/assets.js), else the URL as written; of two loads the later wins
+    const load = this.loadSeq = (this.loadSeq || 0) + 1
+    assets.resolve(url, 'video').then(u => { if (load === this.loadSeq) vid.src = u })
   }
 
 
@@ -165,7 +168,8 @@ class HydraSource {
 	  this.noteTime();
     const img = document.createElement('img')
     img.crossOrigin = 'anonymous'
-    img.src = url
+    const load = this.loadSeq = (this.loadSeq || 0) + 1
+    assets.resolve(url, 'image').then(u => { if (load === this.loadSeq) img.src = u })
     this.oneShotDone = false;
     let self = this;
     img.onload = () => {

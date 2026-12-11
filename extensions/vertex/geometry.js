@@ -1,5 +1,6 @@
 // Geometry helper functions - return VertexSource for chainable transforms
 import VertexSource from './vertex-source.js'
+import { assets } from '../../src/lib/assets.js'   // the local store first, else the URL as written
 
 // Parse OBJ file text and return VertexSource
 // Supports vertices (v), normals (vn), UVs (vt), faces (f), and materials (usemtl)
@@ -199,7 +200,7 @@ export async function loadObj(url, options = {}) {
   const startTime = performance.now()
   console.log(`[hydra-vertex] Loading OBJ: ${url}`)
 
-  const response = await fetch(url)
+  const response = await assets.fetch(url, 'obj')
   if (!response.ok) {
     throw new Error(`Failed to load OBJ from ${url}: ${response.status} ${response.statusText}`)
   }
@@ -502,7 +503,7 @@ export async function loadGlb(url, options = {}) {
   const startTime = performance.now()
   console.log(`[hydra-vertex] Loading GLB: ${url}`)
 
-  const response = await fetch(url)
+  const response = await assets.fetch(url, 'glb')
   if (!response.ok) {
     throw new Error(`Failed to load GLB from ${url}: ${response.status} ${response.statusText}`)
   }
@@ -601,7 +602,7 @@ export async function createGlbSpriteSheet(urls, options = {}) {
 
   // Load all GLBs and extract textures
   const results = await Promise.all(urls.map(async (url) => {
-    const response = await fetch(url)
+    const response = await assets.fetch(url, 'glb')
     const arrayBuffer = await response.arrayBuffer()
     const model = parseGlb(arrayBuffer, options)
     const textures = await extractGlbTextures(arrayBuffer)

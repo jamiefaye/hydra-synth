@@ -1,6 +1,7 @@
 import Webcam from './lib/webcam.js'
 import Screen from './lib/screenmedia.js'
 import { debugLog } from './lib/log.js'
+import { assets } from './lib/assets.js'
 
 class HydraSource {
   constructor ({ regl, width, height, pb, label = ""}) {
@@ -49,13 +50,16 @@ class HydraSource {
       this.tex = this.regl.texture({ data: this.src, ...params})
       this.dynamic = true
     })
-    vid.src = url
+    // the local store first (lib/assets.js), else the URL as written; of two loads the later wins
+    const load = this.loadSeq = (this.loadSeq || 0) + 1
+    assets.resolve(url, 'video').then(u => { if (load === this.loadSeq) vid.src = u })
   }
 
   initImage (url = '', params) {
     const img = document.createElement('img')
     img.crossOrigin = 'anonymous'
-    img.src = url
+    const load = this.loadSeq = (this.loadSeq || 0) + 1
+    assets.resolve(url, 'image').then(u => { if (load === this.loadSeq) img.src = u })
     img.onload = () => {
       this.src = img
       this.dynamic = false

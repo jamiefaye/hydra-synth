@@ -25,6 +25,9 @@
     "./extensions/vertex/webgpu": {
       "import": "./extensions/vertex/index-webgpu.js"
     },
+    "./src/lib/assets.js": {
+      "import": "./src/lib/assets.js"
+    },
     "./extensions/inact": {
       "import": "./extensions/inact/index.js"
     },
