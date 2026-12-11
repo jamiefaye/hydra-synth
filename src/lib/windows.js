@@ -246,8 +246,10 @@ export function watchWindow (win, name, { screens, store, every = 1000 } = {}) {
  * resizing has stopped, a window under the minimum goes back to the last size it had above it.
  * Returns a stop function.
  */
-export function keepUsable (win, { minWidth = 300, minHeight = 100, settle = 250, name = '' } = {}) {
-  const usable = () => win.outerWidth >= minWidth && win.outerHeight >= minHeight
+export function keepUsable (win, { minWidth = 300, minHeight = 100, minInnerHeight = 0, settle = 250, name = '' } = {}) {
+  // (minInnerHeight: what the window's content needs to be seen at all, a panel's own figure: a
+  // window left shorter than that is as useless as a collapsed one, and is put back the same way)
+  const usable = () => win.outerWidth >= minWidth && win.outerHeight >= minHeight && win.innerHeight >= minInnerHeight
   let good = usable() ? [win.outerWidth, win.outerHeight] : null
   let timer = null
   // In the opener's console, prefix `window:`. A collapse and its recovery are always logged (they are
@@ -269,9 +271,11 @@ export function keepUsable (win, { minWidth = 300, minHeight = 100, settle = 250
       clearTimeout(timer)
       timer = setTimeout(() => {
         try {
-          if (win.closed || !good || usable()) return
-          console.log(`${tag}: left collapsed, put back to ${good.join('x')} at ${at()} (was ${where()})`)
-          win.resizeTo(good[0], good[1])
+          if (win.closed || usable()) return
+          // (never a good size, a window that opened too small: the least that shows its content)
+          const to = good || [Math.max(win.outerWidth, minWidth), Math.max(win.outerHeight + Math.max(0, minInnerHeight - win.innerHeight), minHeight)]
+          console.log(`${tag}: left ${good ? 'collapsed' : 'too small'}, put back to ${to.join('x')} at ${at()} (was ${where()})`)
+          win.resizeTo(to[0], to[1])
         } catch (e) { /* gone */ }
       }, settle)
     } catch (e) { /* gone */ }
@@ -284,16 +288,17 @@ export function keepUsable (win, { minWidth = 300, minHeight = 100, settle = 250
  * window.open() a named window where it belongs (see whereFor) and watch it. `url` '' gives a blank
  * same-origin document to build into. Returns the window, or null when blocked.
  */
-export async function openWindow (name, { role = 'panel', url = '', width = 800, height = 600, features = '', screens, store } = {}) {
+export async function openWindow (name, { role = 'panel', url = '', width = 800, height = 600, minInnerHeight = 0, features = '', screens, store } = {}) {
   if (!hasWindow()) return null
   const info = screens ? { screens } : await getScreens()
   const box = whereFor(name, { role, width, height, screens: info.screens, store })
+  if (box && box.height < minInnerHeight) box.height = Math.max(height, minInnerHeight)   // a remembered size too short to show the panel
   const feats = box ? `left=${Math.round(box.left)},top=${Math.round(box.top)},width=${Math.round(box.width)},height=${Math.round(box.height)}` : `width=${width},height=${height}`
   const win = window.open(url, name, features ? `${feats},${features}` : feats)
   if (!win) return null
   // Chrome may ignore a position on another screen without the permission: settle for what it gave
   if (info.screens.length) watchWindow(win, name, { screens: info.screens, store })
-  keepUsable(win, { name })
+  keepUsable(win, { name, minInnerHeight })
   return win
 }
 
@@ -334,14 +339,15 @@ const BOX_CSS = 'position: fixed; right: 8px; top: 8px; width: 800px; max-width:
  * closed, close(), focus(), onClose(fn) }. Options: role, title, width, height, styles (copy the
  * opener's stylesheets, default true), keys (forward keydown to the opener, default true), box
  * (fall back to a box, default true; 'always' never opens a window), boxStyle (CSS text for the box),
- * closeWithOpener (default true), screens, store.
+ * closeWithOpener (default true), screens, store, minInnerHeight (the least height that shows the
+ * panel: a window left shorter is put back, see keepUsable).
  */
 export async function portal (name, opts = {}) {
-  const { role = 'panel', title = name, width = 800, height = 600, styles = true, keys = true, box = true, boxStyle, closeWithOpener = true, screens, store } = opts
+  const { role = 'panel', title = name, width = 800, height = 600, minInnerHeight = 0, styles = true, keys = true, box = true, boxStyle, closeWithOpener = true, screens, store } = opts
   if (!hasWindow()) return null
   const closers = [], cleanups = []
   const fire = () => { cleanups.splice(0).forEach(f => { try { f() } catch (e) { /* */ } }); closers.splice(0).forEach(f => { try { f() } catch (e) { /* */ } }) }
-  const win = box === 'always' ? null : await openWindow(name, { role, width, height, screens, store })
+  const win = box === 'always' ? null : await openWindow(name, { role, width, height, minInnerHeight, screens, store })
   if (win) {
     let d = win.document; let keptUsable = false
     // a fresh popup is about:blank with no doctype: quirks mode, where a <table> does not inherit colour or
@@ -349,7 +355,7 @@ export async function portal (name, opts = {}) {
     if (d.compatMode !== 'CSS1Compat') { d.open(); d.write('<!DOCTYPE html><html><head></head><body></body></html>'); d.close(); d = win.document }
     else keptUsable = true
     // document.open() takes the window's event listeners with it: the guard openWindow set goes on again
-    if (!keptUsable) cleanups.push(keepUsable(win, { name }))
+    if (!keptUsable) cleanups.push(keepUsable(win, { name, minInnerHeight }))
     d.title = title
     d.body.innerHTML = ''
     d.body.style.cssText = 'margin: 8px; background: #111; color: #ccc; font: 12px monospace;'
