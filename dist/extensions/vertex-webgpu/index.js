@@ -44,11 +44,11 @@ function countSamples(stats, data2, scale = 1) {
   const o = stats.options, n = o.bins, counts = new Float64Array(n + EXTRA);
   for (let i = 0; i + 3 < data2.length; i += 4) {
     const a2 = Math.min(Math.max(data2[i + 3] * scale, 0), 1);
-    const r = data2[i] * scale * a2, g = data2[i + 1] * scale * a2, b = data2[i + 2] * scale * a2;
-    const lum = Math.min(Math.max(LUMA[0] * r + LUMA[1] * g + LUMA[2] * b, 0), LUM_CEILING);
+    const r = data2[i] * scale * a2, g2 = data2[i + 1] * scale * a2, b = data2[i + 2] * scale * a2;
+    const lum = Math.min(Math.max(LUMA[0] * r + LUMA[1] * g2 + LUMA[2] * b, 0), LUM_CEILING);
     counts[Math.min(n - 1, Math.floor(lum / o.max * n))]++;
     counts[n] += lum * SUM_SCALE;
-    counts[n + 1] += Math.min(Math.max(Math.max(r, g, b) - Math.min(r, g, b), 0), LUM_CEILING) * SUM_SCALE;
+    counts[n + 1] += Math.min(Math.max(Math.max(r, g2, b) - Math.min(r, g2, b), 0), LUM_CEILING) * SUM_SCALE;
     if (lum < o.floor) counts[n + 2]++;
     if (lum >= o.railAt) counts[n + 3]++;
     counts[n + 4]++;
@@ -538,6 +538,299 @@ function makeDelayProxy(output, delay) {
   };
   return proxy;
 }
+function keyOf(url) {
+  return typeof url === "string" ? url.trim() : "";
+}
+function baseOf(key) {
+  let s = String(key || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+  s = s.slice(s.lastIndexOf("/") + 1);
+  try {
+    s = decodeURIComponent(s);
+  } catch (e) {
+  }
+  return s;
+}
+const inline = (key) => /^(blob|data):/i.test(key);
+function memoryBackend() {
+  const files = /* @__PURE__ */ new Map();
+  return {
+    async list() {
+      return [...files.values()].map(({ blob, ...meta }) => meta);
+    },
+    async get(key) {
+      return files.get(key) || null;
+    },
+    async put(rec) {
+      files.set(rec.key, rec);
+    },
+    async remove(key) {
+      files.delete(key);
+    },
+    async clear() {
+      files.clear();
+    }
+  };
+}
+function idbBackend(name = "hydra-assets") {
+  let db = null;
+  const open = () => db || (db = new Promise((resolve, reject) => {
+    const req = indexedDB.open(name, 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("files", { keyPath: "key" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      db = null;
+      reject(req.error);
+    };
+  }));
+  const run = async (mode, fn) => {
+    const d = await open();
+    return new Promise((resolve, reject) => {
+      const tx = d.transaction("files", mode);
+      const req = fn(tx.objectStore("files"));
+      tx.oncomplete = () => resolve(req && req.result);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  };
+  return {
+    async list() {
+      return (await run("readonly", (s) => s.getAll()) || []).map(({ blob, ...meta }) => meta);
+    },
+    async get(key) {
+      return await run("readonly", (s) => s.get(key)) || null;
+    },
+    async put(rec) {
+      await run("readwrite", (s) => s.put(rec));
+    },
+    async remove(key) {
+      await run("readwrite", (s) => s.delete(key));
+    },
+    async clear() {
+      await run("readwrite", (s) => s.clear());
+    }
+  };
+}
+function createAssets({
+  backend = null,
+  makeUrl = (blob) => URL.createObjectURL(blob),
+  dropUrl = (url) => URL.revokeObjectURL(url),
+  netFetch = (...a2) => fetch(...a2),
+  log = (...a2) => console.log("asset:", ...a2),
+  now = () => Date.now(),
+  channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("hydra-assets")
+} = {}) {
+  let store = backend;
+  const index = /* @__PURE__ */ new Map();
+  const urls = /* @__PURE__ */ new Map();
+  const used = /* @__PURE__ */ new Map();
+  const watchers = /* @__PURE__ */ new Set();
+  const changed = () => {
+    for (const fn of watchers) {
+      try {
+        fn();
+      } catch (e) {
+        console.warn("[assets] onChange", e);
+      }
+    }
+  };
+  let ready = null;
+  const load = () => ready || (ready = (async () => {
+    try {
+      if (!store) store = typeof indexedDB === "undefined" ? memoryBackend() : idbBackend();
+      for (const meta of await store.list()) index.set(meta.key, meta);
+    } catch (e) {
+      console.warn("[assets] no local store here, loading everything from the network:", e && e.message);
+      store = memoryBackend();
+    }
+  })());
+  const tell = () => {
+    if (channel) {
+      try {
+        channel.postMessage("changed");
+      } catch (e) {
+      }
+    }
+  };
+  async function reread() {
+    try {
+      await load();
+      const next = new Map((await store.list()).map((m) => [m.key, m]));
+      for (const [k, u] of [...urls]) {
+        const was = index.get(k);
+        const is = next.get(k);
+        if (!is || !was || is.added !== was.added) {
+          urls.delete(k);
+          try {
+            dropUrl(u);
+          } catch (e) {
+          }
+        }
+      }
+      index.clear();
+      for (const [k, m] of next) index.set(k, m);
+      changed();
+    } catch (e) {
+      console.warn("[assets] could not read the store again:", e && e.message);
+    }
+  }
+  if (channel) {
+    channel.onmessage = () => {
+      reread();
+    };
+    if (channel.unref) channel.unref();
+  }
+  function find(key) {
+    if (index.has(key)) return key;
+    const base = baseOf(key);
+    if (!base) return null;
+    for (const k of index.keys()) if (baseOf(k) === base) return k;
+    return null;
+  }
+  function note(key, kind, found) {
+    const u = used.get(key);
+    if (u) {
+      u.count++;
+      u.found = found;
+      if (kind) u.kind = kind;
+    } else used.set(key, { key, kind, found, count: 1 });
+    changed();
+  }
+  async function resolve(url, kind = "") {
+    const key = keyOf(url);
+    if (!key || inline(key)) return url;
+    try {
+      await load();
+      const k = find(key);
+      note(key, kind, k);
+      if (!k) return url;
+      let u = urls.get(k);
+      if (!u) {
+        const rec = await store.get(k);
+        if (!rec || !rec.blob) return url;
+        u = urls.get(k) || makeUrl(rec.blob);
+        urls.set(k, u);
+      }
+      if (k !== key) log(`${key} answered by ${k}`);
+      return u;
+    } catch (e) {
+      console.warn("[assets] resolve failed, using the URL as written:", key, e && e.message);
+      return url;
+    }
+  }
+  async function fetchAsset(url, kind = "") {
+    return netFetch(await resolve(url, kind));
+  }
+  async function put(key, blob, { name } = {}) {
+    key = keyOf(key);
+    if (!key || !blob) return null;
+    await load();
+    const meta = { key, name: name || baseOf(key) || key, type: blob.type || "", size: blob.size || 0, added: now() };
+    await store.put({ ...meta, blob });
+    index.set(key, meta);
+    const old = urls.get(key);
+    if (old) {
+      urls.delete(key);
+      try {
+        dropUrl(old);
+      } catch (e) {
+      }
+    }
+    changed();
+    tell();
+    return meta;
+  }
+  async function addFiles(files) {
+    const out = [];
+    for (const f of [...files || []]) {
+      try {
+        const m = await put(f.name, f, { name: f.name });
+        if (m) {
+          out.push(m);
+          log(`${m.key} stored (${m.size} bytes)`);
+        }
+      } catch (e) {
+        console.warn("[assets] could not store", f && f.name, e && e.message);
+      }
+    }
+    return out;
+  }
+  async function remove(key) {
+    await load();
+    if (!index.has(key)) return false;
+    await store.remove(key);
+    index.delete(key);
+    const u = urls.get(key);
+    if (u) {
+      urls.delete(key);
+      try {
+        dropUrl(u);
+      } catch (e) {
+      }
+    }
+    changed();
+    tell();
+    return true;
+  }
+  async function clear() {
+    await load();
+    await store.clear();
+    index.clear();
+    for (const u of urls.values()) {
+      try {
+        dropUrl(u);
+      } catch (e) {
+      }
+    }
+    urls.clear();
+    changed();
+    tell();
+  }
+  return {
+    resolve,
+    fetch: fetchAsset,
+    put,
+    addFiles,
+    remove,
+    clear,
+    async list() {
+      await load();
+      return [...index.values()].sort((a2, b) => a2.key.localeCompare(b.key));
+    },
+    async has(url) {
+      await load();
+      return find(keyOf(url)) !== null;
+    },
+    async get(url) {
+      await load();
+      const k = find(keyOf(url));
+      const rec = k && await store.get(k);
+      return rec ? rec.blob : null;
+    },
+    uses() {
+      return [...used.values()].map((u) => ({ ...u }));
+    },
+    forgetUses() {
+      used.clear();
+      changed();
+    },
+    reread,
+    onChange(fn) {
+      watchers.add(fn);
+      return () => watchers.delete(fn);
+    },
+    /** Ask the browser to keep the store when it is short of room. true when it will. */
+    async persist() {
+      try {
+        return !!(navigator.storage && navigator.storage.persist && await navigator.storage.persist());
+      } catch (e) {
+        return false;
+      }
+    }
+  };
+}
+const g = typeof globalThis !== "undefined" ? globalThis : {};
+const assets = g.__hydraAssets || (g.__hydraAssets = createAssets());
 function parseObj(objText, options = {}) {
   const { swapYZ = false } = options;
   const vertices = [];
@@ -693,7 +986,7 @@ async function loadObj(url, options = {}) {
   const { up = "y", ...parseOptions } = options;
   const startTime = performance.now();
   console.log(`[hydra-vertex] Loading OBJ: ${url}`);
-  const response = await fetch(url);
+  const response = await assets.fetch(url, "obj");
   if (!response.ok) {
     throw new Error(`Failed to load OBJ from ${url}: ${response.status} ${response.statusText}`);
   }
@@ -904,7 +1197,7 @@ async function loadGlb(url, options = {}) {
   const { extractTextures = true, up = "y", ...parseOptions } = options;
   const startTime = performance.now();
   console.log(`[hydra-vertex] Loading GLB: ${url}`);
-  const response = await fetch(url);
+  const response = await assets.fetch(url, "glb");
   if (!response.ok) {
     throw new Error(`Failed to load GLB from ${url}: ${response.status} ${response.statusText}`);
   }
@@ -13078,7 +13371,10 @@ class HydraSource {
       this.dynamic = true;
       this.active = true;
     });
-    vid.src = url;
+    const load = this.loadSeq = (this.loadSeq || 0) + 1;
+    assets.resolve(url, "video").then((u) => {
+      if (load === this.loadSeq) vid.src = u;
+    });
   }
   initImage(url = "", params) {
     this.what = "initImage";
@@ -13086,7 +13382,10 @@ class HydraSource {
     this.noteTime();
     const img = document.createElement("img");
     img.crossOrigin = "anonymous";
-    img.src = url;
+    const load = this.loadSeq = (this.loadSeq || 0) + 1;
+    assets.resolve(url, "image").then((u) => {
+      if (load === this.loadSeq) img.src = u;
+    });
     this.oneShotDone = false;
     let self2 = this;
     img.onload = () => {
@@ -13563,13 +13862,13 @@ function requireMeyda_min() {
         c2[0] = c2[1] - 1.5 * t2;
         var l2, s2, m2, p2 = c2.slice(1).map((function(r2, t3) {
           return Math.max(r2 - c2[t3]);
-        }), 1).concat([1]), h2 = Math.round(t2 / 2), g2 = new Array(t2).fill(0).map((function(r2, e3) {
+        }), 1).concat([1]), h2 = Math.round(t2 / 2), g22 = new Array(t2).fill(0).map((function(r2, e3) {
           return c2.map((function(r3) {
             return (10 * t2 + h2 + r3 - e3) % t2 - h2;
           }));
-        })), w2 = g2.map((function(r2, t3) {
+        })), w2 = g22.map((function(r2, t3) {
           return r2.map((function(r3, e3) {
-            return Math.exp(-0.5 * Math.pow(2 * g2[t3][e3] / p2[e3], 2));
+            return Math.exp(-0.5 * Math.pow(2 * g22[t3][e3] / p2[e3], 2));
           }));
         }));
         if (s2 = (l2 = w2)[0].map((function() {
@@ -13634,17 +13933,17 @@ function requireMeyda_min() {
       function h(r2) {
         return r2 && r2.__esModule && Object.prototype.hasOwnProperty.call(r2, "default") ? r2.default : r2;
       }
-      var g = null;
+      var g2 = null;
       var w = h((function(r2, t2) {
         var e2 = r2.length;
-        return t2 = t2 || 2, g && g[e2] || (function(r3) {
-          (g = g || {})[r3] = new Array(r3 * r3);
-          for (var t3 = Math.PI / r3, e3 = 0; e3 < r3; e3++) for (var a22 = 0; a22 < r3; a22++) g[r3][a22 + e3 * r3] = Math.cos(t3 * (a22 + 0.5) * e3);
+        return t2 = t2 || 2, g2 && g2[e2] || (function(r3) {
+          (g2 = g2 || {})[r3] = new Array(r3 * r3);
+          for (var t3 = Math.PI / r3, e3 = 0; e3 < r3; e3++) for (var a22 = 0; a22 < r3; a22++) g2[r3][a22 + e3 * r3] = Math.cos(t3 * (a22 + 0.5) * e3);
         })(e2), r2.map((function() {
           return 0;
         })).map((function(a22, n2) {
           return t2 * r2.reduce((function(r3, t3, a3, o2) {
-            return r3 + t3 * g[e2][a3 + n2 * e2];
+            return r3 + t3 * g2[e2][a3 + n2 * e2];
           }), 0);
         }));
       }));
@@ -13784,9 +14083,9 @@ function requireMeyda_min() {
         for (var n2 = _.bitReverseArray(e2), o2 = { real: [], imag: [] }, i2 = 0; i2 < e2; i2++) o2.real[n2[i2]] = t2.real[i2], o2.imag[n2[i2]] = t2.imag[i2];
         for (var u2 = 0; u2 < e2; u2++) t2.real[u2] = o2.real[u2], t2.imag[u2] = o2.imag[u2];
         for (var f2 = 1; f2 <= a22; f2++) for (var c2 = Math.pow(2, f2), l2 = 0; l2 < c2 / 2; l2++) for (var s2 = _.euler(l2, c2), m2 = 0; m2 < e2 / c2; m2++) {
-          var p2 = c2 * m2 + l2, h2 = c2 * m2 + l2 + c2 / 2, g2 = { real: t2.real[p2], imag: t2.imag[p2] }, w2 = { real: t2.real[h2], imag: t2.imag[h2] }, v22 = _.multiply(s2, w2), d2 = _.subtract(g2, v22);
+          var p2 = c2 * m2 + l2, h2 = c2 * m2 + l2 + c2 / 2, g22 = { real: t2.real[p2], imag: t2.imag[p2] }, w2 = { real: t2.real[h2], imag: t2.imag[h2] }, v22 = _.multiply(s2, w2), d2 = _.subtract(g22, v22);
           t2.real[h2] = d2.real, t2.imag[h2] = d2.imag;
-          var y2 = _.add(v22, g2);
+          var y2 = _.add(v22, g22);
           t2.real[p2] = y2.real, t2.imag[p2] = y2.imag;
         }
         return t2;
