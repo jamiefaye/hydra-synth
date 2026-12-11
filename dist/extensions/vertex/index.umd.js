@@ -7682,11 +7682,11 @@
     async function fetchAsset(url, kind = "") {
       return netFetch(await resolve(url, kind));
     }
-    async function put(key, blob, { name } = {}) {
+    async function put(key, blob, { name, added, type } = {}) {
       key = keyOf(key);
       if (!key || !blob) return null;
       await load();
-      const meta = { key, name: name || baseOf(key) || key, type: blob.type || "", size: blob.size || 0, added: now() };
+      const meta = { key, name: name || baseOf(key) || key, type: type || blob.type || "", size: blob.size || 0, added: added || now() };
       await store.put({ ...meta, blob });
       index.set(key, meta);
       const old = urls.get(key);
@@ -7761,6 +7761,11 @@
       async has(url) {
         await load();
         return find(keyOf(url)) !== null;
+      },
+      /** The stored name that answers for this one, or null. */
+      async keyFor(url) {
+        await load();
+        return find(keyOf(url));
       },
       async get(url) {
         await load();
