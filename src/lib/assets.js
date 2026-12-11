@@ -217,6 +217,8 @@ export function createAssets ({
     clear,
     async list () { await load(); return [...index.values()].sort((a, b) => a.key.localeCompare(b.key)) },
     async has (url) { await load(); return find(keyOf(url)) !== null },
+    /** The stored name that answers for this one, or null. */
+    async keyFor (url) { await load(); return find(keyOf(url)) },
     async get (url) { await load(); const k = find(keyOf(url)); const rec = k && await store.get(k); return rec ? rec.blob : null },
     uses () { return [...used.values()].map(u => ({ ...u })) },
     forgetUses () { used.clear(); changed() },

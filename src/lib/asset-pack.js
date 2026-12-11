@@ -10,6 +10,8 @@
 //
 //   await exportAssets(assets, sink, { keys, show })   -> { files, bytes, left }
 //   await importAssets(assets, file)                   -> { added, replaced, same, older, failed, show }
+//   namesIn(text)                                      the assets a sketch or a show names
+//   await gatherAssets(assets, text)                   -> { keys, fetched, missing }: what it loads, made local
 //
 // An import adds to what the store has. A name on both sides: the same file (size and time) is
 // passed over, a newer one takes the older one's place, an older one is left out. A zip with no
@@ -96,6 +98,46 @@ export async function importAssets (assets, file, { onProgress = null } = {}) {
     if (onProgress) onProgress(i + 1, pack.assets.length, a.key)
   }
   if (pack.show) { try { out.show = await (await pack.show.blob()).text() } catch (e) { console.warn('[assets] the show in the zip could not be read', e && e.message) } }
+  return out
+}
+
+const LOADER = /\b(?:initImage|initVideo|loadGlb|loadObj)\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g
+const STRING = /(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g
+/**
+ * The assets a text (a sketch, a whole show) names: what it hands to a loader, and any other
+ * string that ends as a picture, video or model does (a list of models for a sprite sheet, a name
+ * kept in a variable). Comment lines are not read; a name put together at run time is not found.
+ */
+export function namesIn (text) {
+  const code = String(text || '').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n')
+  const out = new Set()
+  const ok = s => s && !s.includes('${') && !/^(blob|data):/i.test(s)
+  for (const m of code.matchAll(LOADER)) if (ok(m[2].trim())) out.add(m[2].trim())
+  for (const m of code.matchAll(STRING)) { const s = m[2].trim(); if (ok(s) && !/\s/.test(s) && typeOf(baseOf(s))) out.add(s) }
+  return [...out]
+}
+
+/**
+ * What a text loads, made local: a name the store has is counted; one it has not is fetched from
+ * where the text says (when the server lets a page read it) and kept under that name, so the
+ * store is a cache of it from then on; the rest are `missing`.
+ *
+ *   -> { keys: [stored names], fetched: [names fetched now], missing: [names], names: [all] }
+ */
+export async function gatherAssets (assets, text, { netFetch = (...a) => fetch(...a), names = null } = {}) {
+  const out = { keys: [], fetched: [], missing: [], names: names || namesIn(text) }
+  for (const name of out.names) {
+    const k = await assets.keyFor(name)
+    if (k) { if (!out.keys.includes(k)) out.keys.push(k); continue }
+    try {
+      const res = await netFetch(name)
+      const blob = res && res.ok ? await res.blob() : null
+      // (a server that answers every path with its front page has not got the file)
+      if (!blob || !blob.size || /^text\/html/.test(blob.type || '')) { out.missing.push(name); continue }
+      await assets.put(name, blob, { type: /^(image|video|model)\//.test(blob.type || '') ? blob.type : (typeOf(baseOf(name)) || blob.type) })
+      out.keys.push(name); out.fetched.push(name)
+    } catch (e) { out.missing.push(name) }
+  }
   return out
 }
 

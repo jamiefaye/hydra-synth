@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createAssets, memoryBackend } from './assets.js'
-import { exportAssets, fileFor, importAssets, importLine, readPack, typeOf } from './asset-pack.js'
+import { exportAssets, fileFor, gatherAssets, importAssets, importLine, namesIn, readPack, typeOf } from './asset-pack.js'
 import { createZip, memorySink, readZip } from './zip.js'
 
 let tick = 5000
@@ -67,4 +67,40 @@ test('a plain zip of pictures is taken in under the files\' names', async () => 
   assert.deepEqual(r.added.sort(), ['cat.jpg', 'film.mp4'])
   assert.deepEqual((await b.list()).map(m => [m.key, m.type]), [['cat.jpg', 'image/jpeg'], ['film.mp4', 'video/mp4']])
   assert.equal(importLine({ added: [], replaced: [], same: [], older: [], failed: [] }), 'nothing in it to take in')
+})
+
+test('the assets a show names', () => {
+  const show = [
+    '//+ 5 key', '// see https://example.com/readme.png for the idea',
+    "s0.initImage('https://example.com/pics/cat.jpg')", 's1.initVideo("film.mp4")',
+    "const m = await loadGlb('https://example.com/api/model?id=3')",
+    "const sheet = ['a.glb', \"b.glb\"]", 'osc(10, 0.1).out()', "const label = 'not an asset'",
+    's2.initImage(`pic-${n}.png`)', "s0.initImage('cat.jpg')", "s0.initImage('https://example.com/pics/cat.jpg')",
+  ].join('\n')
+  assert.deepEqual(namesIn(show), ['https://example.com/pics/cat.jpg', 'film.mp4', 'https://example.com/api/model?id=3', 'cat.jpg', 'a.glb', 'b.glb'])
+  assert.deepEqual(namesIn('osc().out()'), [])
+})
+
+test('a show\'s assets gathered: what is stored, what can be fetched, what is missing', async () => {
+  const a = store(); await a.put('cat.jpg', blob('CAT'))
+  const asked = []
+  const netFetch = async (u) => {
+    asked.push(u)
+    if (u === 'https://example.com/film.mp4') return { ok: true, blob: async () => new Blob(['FILM'], { type: 'video/mp4' }) }
+    if (u === 'front.png') return { ok: true, blob: async () => new Blob(['<html>'], { type: 'text/html' }) }
+    if (u === 'https://closed.example/dog.jpg') throw new TypeError('Failed to fetch')
+    return { ok: false }
+  }
+  const show = "s0.initImage('https://example.com/pics/cat.jpg')\ns1.initVideo('https://example.com/film.mp4')\ns2.initImage('https://closed.example/dog.jpg')\ns3.initImage('front.png')\ns3.initImage('gone.png')"
+  const g = await gatherAssets(a, show, { netFetch })
+  assert.deepEqual(g.keys, ['cat.jpg', 'https://example.com/film.mp4'])
+  assert.deepEqual(g.fetched, ['https://example.com/film.mp4'])
+  assert.deepEqual(g.missing, ['https://closed.example/dog.jpg', 'front.png', 'gone.png'])
+  assert.ok(!asked.includes('https://example.com/pics/cat.jpg'))                  // it was here already
+  assert.equal(await text(a, 'film.mp4'), 'FILM')                                 // and the film is now
+  // the show and just what it loads, in a zip; elsewhere it opens with them
+  await a.put('unused.png', blob('X'))
+  const sink = memorySink(); await exportAssets(a, sink, { keys: g.keys, show })
+  const b = store(); const r = await importAssets(b, sink.blob())
+  assert.deepEqual([r.added.sort(), r.show], [['cat.jpg', 'https://example.com/film.mp4'], show])
 })
