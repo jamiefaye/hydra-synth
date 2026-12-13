@@ -1211,8 +1211,19 @@ Output.prototype._renderSprites = function (props) {
     }
 
     // Draw to framebuffer
+    // A draw that throws (regl checks every uniform's value) must not leave this scope by the throw: regl
+    // restores the framebuffer only when the body returns, so everything after, the blit to the canvas
+    // included, would go on drawing into this output's texture and the screen would stand still for good,
+    // through new sketches and hush(). Caught here, said once a sprite; the other levels and outputs draw on.
     targetFbo.use(() => {
-      sprite.drawCommand(props)
+      try {
+        sprite.drawCommand(props)
+      } catch (err) {
+        if (!sprite._drawFailed) {
+          sprite._drawFailed = true
+          console.error(`${this.label || 'output'} level ${level}: draw failed, level skipped:`, err && err.message ? err.message : err)
+        }
+      }
     })
   }
 }

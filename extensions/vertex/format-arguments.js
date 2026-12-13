@@ -110,7 +110,12 @@ export default function formatArguments(transform, startIndex, synthContext) {
         // filter out values that are not a number
         // const filteredArray = userArgs[index].filter((val) => typeof val === 'number')
         // typedArg.value = (context, props, batchId) => arrayUtils.getValue(filteredArray)(props)
-        typedArg.value = (context, props, batchId) => arrayUtils.getValue(userArgs[index])(props)
+        // a step that is not a number (a string, a hole, an empty array) gives the default, not an error at the draw
+        const seq = arrayUtils.getValue(userArgs[index])
+        typedArg.value = (context, props, batchId) => {
+          const val = seq(props)
+          return typeof val === 'number' && !Number.isNaN(val) ? val : input.default
+        }
         typedArg.isUniform = true
         // }
       } else if (!typedArg.isVaryingRef && typeof userArgs[index] === 'string') {

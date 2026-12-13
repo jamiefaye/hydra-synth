@@ -1,0 +1,21 @@
+<!doctype html><title>Hydra draw throw test</title>
+<!-- A sprite whose draw throws (a uniform that is not a number) is skipped: later sketches and hush() still reach
+     the screen. WebGL only. Results in window.__log and on the page; wanted: red, black, blue, black, white. -->
+<pre id="o"></pre><canvas id="c" width="64" height="36"></canvas>
+<script type="module">
+const out = []; window.__log = out
+const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
+const canvas = document.getElementById('c')
+const hydra = await createHydra({ canvas, width: 64, height: 36, detectAudio: false, makeGlobal: true, numOutputs: 4, autoLoop: false, useWGSL: false })
+const gl = canvas.getContext('webgl') || canvas.getContext('webgl2')
+const px = () => { const b = new Uint8Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(5, 5, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return [...b].join(',') }
+const frames = (n) => { for (let i = 0; i < n; i++) { try { hydra.tick(16) } catch (e) { out.push('tick threw: ' + String(e.message).slice(0, 80)); } } }
+solid(1, 0, 0, 1).out(o0); render(o0); frames(3); out.push('red: ' + px())
+// a sprite whose draw throws, as the nested array did: a uniform that is not a number
+const bad = solid(0, 1, 0, 1); const passes = bad.glsl(); passes[0].uniforms.r0 = () => [5, 6, 3]
+passes[0].frag = passes[0].frag.replace('uniform float time;', 'uniform float time; uniform float r0;').replace('solid(st, 0.,', 'solid(st, r0,')
+o0.registerSprite(0, { passes, vertexData: null, blendMode: 'normal' }); frames(3); out.push('after bad: ' + px())
+solid(0, 0, 1, 1).out(o0); frames(3); out.push('blue wanted: ' + px())
+hush(); frames(3); out.push('hush, then white wanted: ' + px()); solid(1, 1, 1, 1).out(o0); frames(3); out.push(px())
+document.getElementById('o').textContent = out.join('\n'); document.title = 'done'
+</script>

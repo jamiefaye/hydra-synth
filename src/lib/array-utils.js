@@ -16,6 +16,15 @@ var modulo = (n, d) => {
     return ((n % d) + d) % d;
 }
 
+// The element of arr at a position in steps. An element that is itself an array is played inside its own step:
+// [3, 4, [5, 6, 3]] gives 3, 4, then 5, 6, 3 in the time of one. (It used to reach the uniform as an array:
+// NaN in the shader on WebGPU and in stock Hydra, an error every frame from regl on WebGL.)
+var pick = (arr, pos) => {
+  const p = modulo(pos, arr.length)
+  const val = arr[Math.floor(p)]
+  return Array.isArray(val) && val.length > 0 ? pick(val, (p - Math.floor(p)) * val.length) : val
+}
+
 export default {
   init: () => {
 
@@ -75,10 +84,10 @@ export default {
       // If we wrapped _index inside the range [0, arr.length) using the regular remainder operator, the result would be negative.
       // Passing a negative index to an array returns undefined, which ultimately causes a number of graphical glitches.
       // We need to use the modulo operation to prevent this.
-      let currValue = arr[Math.floor(modulo(_index, arr.length))]
+      let currValue = pick(arr, _index)
       // Compute the second value used for the interpolation, in a similar fashion to 'currValue'.
       // The above reasoning about the choice of the modulo operation applies for 'nextValue', too.
-      let nextValue = arr[Math.floor(modulo(_index + 1, arr.length))]
+      let nextValue = pick(arr, _index + 1)
       // Compute the time parameter for the interpolation.
       // Note that, during the first seconds Hydra is running, _index may assume a negative value.
       // Assuming 'smooth' is positive, if we wrapped _index in the range [0, 1) using the regular remainder operator, t would become negative as a result.
@@ -89,8 +98,7 @@ export default {
       return ease(t) * (nextValue - currValue) + currValue
     }
     else {
-      const val = arr[Math.floor(index % (arr.length))]
-      return arr[Math.floor(index % (arr.length))]
+      return pick(arr, index)
     }
   }
 }
