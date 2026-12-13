@@ -284,6 +284,59 @@ export function keepUsable (win, { minWidth = 300, minHeight = 100, minInnerHeig
   return () => { clearTimeout(timer); try { win.removeEventListener('resize', h) } catch (e) { /* gone */ } }
 }
 
+/** Of samples [{ at, box }] oldest first, the box a window had `back` ms before `now` (the newest sample that old), else the oldest. */
+export function boxBefore (samples, now, back) {
+  let found = samples.length ? samples[0].box : null
+  for (const smp of samples) if (smp.at <= now - back) found = smp.box
+  return found
+}
+
+/**
+ * Keep a popup where it was when the page that opened it goes fullscreen or comes out of it. Seen
+ * on a two-screen Mac (2026-12-13, Chrome): the page going fullscreen left a popup on the other
+ * screen moved down, almost off it. Nothing here moves a window, so the move is the browser's or
+ * the system's; this mends it: the popup's place is sampled, and for a few seconds after the page's
+ * fullscreen change a popup that is no longer where it was before the change is put back. Logged as
+ * `window:`. Returns a stop function.
+ */
+export function keepPlace (win, { name = '', every = 500, back = 2000, watchFor = 3000, slack = 8 } = {}) {
+  if (!hasWindow() || typeof document === 'undefined') return () => {}
+  const tag = `window: ${name || win.name || 'popup'}`
+  const samples = []
+  let mending = null
+  const sample = () => {
+    try {
+      if (win.closed) { stop(); return }
+      if (mending) return   // what it is doing during the change is not where it belongs
+      samples.push({ at: Date.now(), box: boxOfWindow(win) })
+      while (samples.length > 12) samples.shift()
+    } catch (e) { /* gone */ }
+  }
+  const moved = (a, b) => Math.abs(a.left - b.left) > slack || Math.abs(a.top - b.top) > slack || Math.abs(a.width - b.width) > slack || Math.abs(a.height - b.height) > slack
+  const onChange = () => {
+    const was = boxBefore(samples, Date.now(), back)
+    if (!was) return
+    clearInterval(mending)
+    const until = Date.now() + watchFor
+    mending = setInterval(() => {
+      try {
+        if (win.closed || Date.now() > until) { clearInterval(mending); mending = null; return }
+        const now = boxOfWindow(win)
+        if (!moved(now, was)) return
+        console.log(`${tag}: moved when the page's fullscreen changed, from ${was.left},${was.top} ${was.width}x${was.height} to ${now.left},${now.top} ${now.width}x${now.height}; put back`)
+        win.moveTo(was.left, was.top)
+        win.resizeTo(was.width, was.height)
+      } catch (e) { clearInterval(mending); mending = null }
+    }, 150)
+  }
+  sample()
+  const timer = setInterval(sample, every)
+  document.addEventListener('fullscreenchange', onChange)
+  document.addEventListener('webkitfullscreenchange', onChange)
+  const stop = () => { clearInterval(timer); clearInterval(mending); document.removeEventListener('fullscreenchange', onChange); document.removeEventListener('webkitfullscreenchange', onChange) }
+  return stop
+}
+
 /**
  * window.open() a named window where it belongs (see whereFor) and watch it. `url` '' gives a blank
  * same-origin document to build into. Returns the window, or null when blocked.
@@ -299,6 +352,7 @@ export async function openWindow (name, { role = 'panel', url = '', width = 800,
   // Chrome may ignore a position on another screen without the permission: settle for what it gave
   if (info.screens.length) watchWindow(win, name, { screens: info.screens, store })
   keepUsable(win, { name, minInnerHeight })
+  keepPlace(win, { name })
   return win
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describeScreen, fingerprint, screenId, homeFor, placementOf, boxOf, centred, layoutStore, whereFor, screenAt } from './windows.js'
+import { describeScreen, fingerprint, screenId, homeFor, placementOf, boxOf, centred, layoutStore, whereFor, screenAt, boxBefore } from './windows.js'
 
 // a laptop (internal, primary) to the left of a projector
 const laptop = describeScreen({ left: 0, top: 0, width: 1512, height: 982, availLeft: 0, availTop: 38, availWidth: 1512, availHeight: 944, devicePixelRatio: 2, isInternal: true, isPrimary: true, label: 'Built-in Retina Display' }, 0, true)
@@ -104,4 +104,11 @@ test('whereFor: remembered on this rig, the home otherwise', () => {
   // on a different rig the memory does not apply
   const elsewhere = whereFor('panel', { role: 'panel', screens: desk, store })
   assert.equal(elsewhere.remembered, false); assert.equal(elsewhere.screen, desk[0])
+})
+
+test('boxBefore: where a window was before a change, not during it', () => {
+  const samples = [{ at: 1000, box: 'a' }, { at: 1500, box: 'b' }, { at: 2000, box: 'c' }, { at: 2500, box: 'jumped' }]
+  assert.equal(boxBefore(samples, 3600, 2000), 'b')
+  assert.equal(boxBefore(samples, 2600, 2000), 'a')   // none old enough: the oldest
+  assert.equal(boxBefore([], 2600, 2000), null)
 })
