@@ -14339,6 +14339,11 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
   var modulo$1 = (n, d) => {
     return (n % d + d) % d;
   };
+  var pick$1 = (arr, pos) => {
+    const p = modulo$1(pos, arr.length);
+    const val = arr[Math.floor(p)];
+    return Array.isArray(val) && val.length > 0 ? pick$1(val, (p - Math.floor(p)) * val.length) : val;
+  };
   const ArrayUtils = {
     init: () => {
       Array.prototype.fast = function(speed = 1) {
@@ -14380,13 +14385,12 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       if (smooth !== 0) {
         let ease = arr._ease ? arr._ease : easing$1["linear"];
         let _index = index - smooth / 2;
-        let currValue = arr[Math.floor(modulo$1(_index, arr.length))];
-        let nextValue = arr[Math.floor(modulo$1(_index + 1, arr.length))];
+        let currValue = pick$1(arr, _index);
+        let nextValue = pick$1(arr, _index + 1);
         let t = Math.min(modulo$1(_index, 1) / smooth, 1);
         return ease(t) * (nextValue - currValue) + currValue;
       } else {
-        arr[Math.floor(index % arr.length)];
-        return arr[Math.floor(index % arr.length)];
+        return pick$1(arr, index);
       }
     }
   };
@@ -14454,7 +14458,11 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
           };
           typedArg.isUniform = true;
         } else if (userArgs[index].constructor === Array) {
-          typedArg.value = (context, props, batchId) => ArrayUtils.getValue(userArgs[index])(props);
+          const seq = ArrayUtils.getValue(userArgs[index]);
+          typedArg.value = (context, props, batchId) => {
+            const val = seq(props);
+            return typeof val === "number" && !Number.isNaN(val) ? val : input.default;
+          };
           typedArg.isUniform = true;
         }
       }
@@ -26560,6 +26568,11 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
   var modulo = (n, d) => {
     return (n % d + d) % d;
   };
+  var pick = (arr, pos) => {
+    const p = modulo(pos, arr.length);
+    const val = arr[Math.floor(p)];
+    return Array.isArray(val) && val.length > 0 ? pick(val, (p - Math.floor(p)) * val.length) : val;
+  };
   const arrayUtils = {
     init: () => {
       Array.prototype.fast = function(speed = 1) {
@@ -26601,13 +26614,12 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
       if (smooth !== 0) {
         let ease = arr._ease ? arr._ease : easing["linear"];
         let _index = index - smooth / 2;
-        let currValue = arr[Math.floor(modulo(_index, arr.length))];
-        let nextValue = arr[Math.floor(modulo(_index + 1, arr.length))];
+        let currValue = pick(arr, _index);
+        let nextValue = pick(arr, _index + 1);
         let t = Math.min(modulo(_index, 1) / smooth, 1);
         return ease(t) * (nextValue - currValue) + currValue;
       } else {
-        arr[Math.floor(index % arr.length)];
-        return arr[Math.floor(index % arr.length)];
+        return pick(arr, index);
       }
     }
   };
@@ -26673,7 +26685,11 @@ fn main (@builtin(global_invocation_id) id: vec3<u32>) {
           };
           typedArg.isUniform = true;
         } else if (!typedArg.isVaryingRef && userArgs[index].constructor === Array) {
-          typedArg.value = (context, props, batchId) => arrayUtils.getValue(userArgs[index])(props);
+          const seq = arrayUtils.getValue(userArgs[index]);
+          typedArg.value = (context, props, batchId) => {
+            const val = seq(props);
+            return typeof val === "number" && !Number.isNaN(val) ? val : input.default;
+          };
           typedArg.isUniform = true;
         } else if (!typedArg.isVaryingRef && typeof userArgs[index] === "string") {
           const expr = parseShaderExpr(userArgs[index]);
@@ -28249,7 +28265,14 @@ ${shaderInfo.glslFunctions.map((transform) => {
         }
       }
       targetFbo.use(() => {
-        sprite.drawCommand(props);
+        try {
+          sprite.drawCommand(props);
+        } catch (err) {
+          if (!sprite._drawFailed) {
+            sprite._drawFailed = true;
+            console.error(`${this.label || "output"} level ${level}: draw failed, level skipped:`, err && err.message ? err.message : err);
+          }
+        }
       });
     }
   };
