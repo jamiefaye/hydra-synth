@@ -105,7 +105,8 @@ export async function createHydra({
   float = false,        // half-float outputs: feedback keeps values past 0..1 and fine steps between frames
   extendTransforms = {},
   gpuDevice = null,
-  preserveDrawingBuffer = false
+  preserveDrawingBuffer = false,
+  present = true        // false: draw the outputs and put nothing on the canvas (hydra.presenting, may be set later)
 } = {}) {
 
   // Create the hydra instance object
@@ -286,6 +287,43 @@ export async function createHydra({
     hydra.synth.speed = 1
     if (hydra.makeGlobal && typeof window !== 'undefined') { window.time = 0; window.speed = 1 }
   }.bind(hydra)
+
+  /**
+   * reset(): hush(), and the Hydra as it was made. hush() takes the chains away and leaves what they drew:
+   * a sketch with no level 0 then starts from the last picture (a frame starts from a copy of T-1). reset() also
+   * clears every frame of every ring to transparent, puts the rings back to two frames and stops measure().
+   * The host's, not a sketch's name: for a Hydra that is to take a scene that has nothing to do with the last.
+   */
+  hydra.reset = function() {
+    hydra.hush()
+    hydra.o.forEach(output => {
+      if (output.stats && output.measure) output.measure(false)
+      try { if (output.setDepth && output.depth !== 2) output.setDepth(2) } catch (err) { console.warn('[hydra] reset: depth', err) }
+      if (output.clearFrames) output.clearFrames()
+    })
+  }.bind(hydra)
+
+  /**
+   * present(output): show another Hydra's output on this canvas (WebGPU, both on one device) while this
+   * Hydra's own outputs stand idle; present(null) goes back to its own. The frame shown is that output's
+   * last finished one. On WebGL a texture does not cross contexts, so nothing happens.
+   * present(output, { run: true }): this Hydra's own outputs are drawn all the same, unseen: a sketch whose
+   * chains are still coming in (see building()) and whose outputs read each other a frame late can settle
+   * before it is shown.
+   */
+  hydra.presenting = present !== false
+  let warnedPresent = false
+  hydra.present = function(output, { run = false } = {}) {
+    if (!hydra.wgslHydra) {
+      if (output && !warnedPresent) { warnedPresent = true; console.warn('[hydra] present(output) needs WebGPU; showing this Hydra\'s own output') }
+      return
+    }
+    hydra.wgslHydra.presentFrom = output || null
+    hydra.wgslHydra.presentRun = !!(output && run)
+  }.bind(hydra)
+
+  /** building(): true while a chain of the last evals is still being built (WebGPU builds off the frame loop). */
+  hydra.building = () => hydra.o.some(out => out && out.pendingOwners && out.pendingOwners.size > 0)
 
   hydra.synth.update = (dt) => {}
   hydra.synth.afterUpdate = (dt) => {}
@@ -770,10 +808,13 @@ function createTick(hydra) {
     // Render
     if (hydra.useWGSL) {
       // WebGPU render: tell the presenter whether to tile all outputs or show one
+      hydra.wgslHydra.presenting = hydra.presenting
       hydra.wgslHydra.showQuad = !!hydra.isRenderingAll
       hydra.wgslHydra.outChannel = hydra.output ? hydra.output.chanNum : 0
       hydra.wgslHydra.bpm = hydra.synth.bpm
-      hydra.wgslHydra.animate(hydra.synth.time, hydra.synth.mouse, hydra.synth.resolution, hydra.isRenderingAll)
+      // frameDone: this frame's promise (drawn, submitted and, when presenting, on the canvas), for a host that
+      // must know one Hydra's frame is in before another reads it
+      hydra.frameDone = hydra.wgslHydra.animate(hydra.synth.time, hydra.synth.mouse, hydra.synth.resolution, hydra.isRenderingAll)
     } else {
       // WebGL render: every ring steps first, so outputs read each other at the same frame (see Output.advance)
       hydra.o.forEach(o => o.advance && o.advance())
@@ -786,7 +827,9 @@ function createTick(hydra) {
 
       hydra.o.forEach(o => { if (o.stats) measureGl(o) })   // o0.measure(): see src/lib/output-stats.js
 
-      if (hydra.isRenderingAll) {
+      if (hydra.presenting === false) {
+        // nothing goes to the canvas
+      } else if (hydra.isRenderingAll) {
         hydra.renderAll(gridRenderProps(hydra.o, hydra.gridLayout, [hydra.canvas.width, hydra.canvas.height]))
       } else {
         hydra.renderFbo({

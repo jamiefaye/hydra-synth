@@ -67,6 +67,12 @@ Output.prototype.resize = function(width, height) {
 }
 
 // Number of frames kept; delay(k) can reach k = 1 .. depth - 1. Reallocates the ring.
+// Every frame of the ring back to transparent black: the ground nothing has drawn on (reset())
+Output.prototype.clearFrames = function () {
+  this.fbos.forEach(fbo => this.regl.clear({ color: [0, 0, 0, 0], framebuffer: fbo }))
+  return this
+}
+
 Output.prototype.setDepth = function (depth) {
   depth = normalizeDepth(depth)
   if (depth === this.depth) return this

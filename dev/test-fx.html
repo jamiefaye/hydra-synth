@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hydra Fx proofs</title>
+    <style>
+      body { margin: 0; background: #222; color: white; font-family: monospace; font-size: 12px; }
+      canvas { display: block; }   /* its CSS box is set to the buffer's size below: the extension sizes a Hydra's textures to the box */
+      #status { white-space: pre; padding: 4px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="status">Loading...</div>
+    <script type="module">
+      // Step 1 of STAGE-FX-PLAN.md: what the stage's compositor stands on, proved before hyg moves.
+      // Three Hydras on one GPU device: two scenes that put nothing on a canvas (present: false) and a
+      // compositor that shows one of them directly (present(output)) or a transition's sketch over both,
+      // given as the names A and B on its synth. WebGPU only. ?w=1920&h=1080 sets the size, ?frames=N the
+      // length of the timing runs. Results: the text below, console FX-TEST, window.__fx, and the title.
+      const q = new URLSearchParams(location.search)
+      const W = Number(q.get('w')) || 1280, H = Number(q.get('h')) || 720, N = Number(q.get('frames')) || 120
+      const status = document.getElementById('status'), canvas = document.getElementById('c')
+      canvas.width = W; canvas.height = H; canvas.style.width = W + 'px'; canvas.style.height = H + 'px'
+      const lines = [], results = []
+      const show = () => { status.textContent = lines.join('\n') }
+      const note = (t) => { lines.push(t); show() }
+      const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail }); note(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '   ' + detail : ''}`) }
+      try {
+        const { createHydra, getSharedDevice } = await import('../extensions/vertex/index-webgpu.js')
+        const device = await getSharedDevice()
+        const make = (cv, extra = {}) => createHydra({ canvas: cv, width: W, height: H, detectAudio: false, makeGlobal: false, numOutputs: 4, autoLoop: false, useWGSL: true, gpuDevice: device, ...extra })
+        const h1 = await make(new OffscreenCanvas(W, H), { present: false })
+        const h2 = await make(new OffscreenCanvas(W, H), { present: false })
+        const comp = await make(canvas)
+        window.__hydras = { h1, h2, comp }
+        if (q.get('bare')) { note('bare: three Hydras made, nothing run (window.__hydras)'); document.title = 'BARE'; await new Promise(() => {}) }
+        const macro = () => new Promise(resolve => { const ch = new MessageChannel(); ch.port1.onmessage = () => resolve(); ch.port2.postMessage(0) })   // a hidden tab does not throttle it
+        const frame = async (...hs) => { for (const h of hs) { h.tick(16); await h.frameDone } }   // one after another: each frame is in before the next Hydra's starts
+        const settle = async (...hs) => { for (let i = 0; i < 20; i++) { await frame(...hs); await macro() } await new Promise(resolve => setTimeout(resolve, 250)); await frame(...hs) }   // out() builds off the frame loop
+        const alias = (h) => ({ getTexture: () => h.o[0].getTexture() })   // all that src() asks of its argument
+        const POINTS = [[W >> 1, H >> 1], [W >> 3, H >> 1], [W - (W >> 3), H >> 1], [W >> 1, H >> 3], [W >> 1, H - (H >> 3)]]
+        const readTex = async (tex, [x, y] = POINTS[0]) => {
+          const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+          const enc = device.createCommandEncoder()
+          enc.copyTextureToBuffer({ texture: tex, origin: { x, y } }, { buffer: buf }, { width: 1, height: 1 })
+          device.queue.submit([enc.finish()])
+          await buf.mapAsync(GPUMapMode.READ)
+          const d = Array.from(new Uint8Array(buf.getMappedRange()).slice(0, 4))
+          buf.unmap(); buf.destroy()
+          return /^bgra/.test(tex.format) ? [d[2], d[1], d[0], d[3]] : d
+        }
+        const now = (h, pt) => readTex(h.o[0].getCurrentTexture(), pt)   // the frame just drawn
+        // what is on the canvas, read in the task that drew it
+        const pad = document.createElement('canvas'); pad.width = W; pad.height = H
+        const ctx = pad.getContext('2d', { willReadFrequently: true })
+        const screen = ([x, y] = POINTS[0]) => { ctx.drawImage(canvas, 0, 0); return Array.from(ctx.getImageData(x, y, 1, 1).data) }
+        const same = (a, b, tol = 1) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol)
+        const rgb = (p) => p.slice(0, 3)
+
+        // ---- 1. the alias: src(A), A a bare object with getTexture() over another Hydra's output
+        note(`size ${W} x ${H}   store ${h1.o[0].getCurrentTexture().format}`)
+        await h1.eval('osc(6, 0, 1.2).out()')        // stands still: sync 0
+        await h2.eval('solid(0, 1, 0, 1).out()')
+        comp.synth.A = alias(h1); comp.synth.B = alias(h2); comp.synth.p = comp.synth.param(0)
+        await comp.eval('src(A).out()')
+        await settle(h1, h2, comp)
+        const viaAlias = [], scene = [], onScreenAlias = []
+        for (const pt of POINTS) { scene.push(await now(h1, pt)); viaAlias.push(await now(comp, pt)) }
+        await frame(h1, h2, comp); for (const pt of POINTS) onScreenAlias.push(screen(pt))
+        check('src(A) with A a bare getTexture object draws the other Hydra\'s picture', scene.every((p, i) => same(rgb(p), rgb(viaAlias[i]))) && scene.some(p => p[0] + p[1] + p[2] > 30), `scene ${JSON.stringify(scene[0])} compositor ${JSON.stringify(viaAlias[0])}`)
+        comp.s[2].initFromOutput(h1.o[0])
+        await comp.eval('src(s2).out()')
+        await settle(h1, h2, comp)
+        const viaS2 = []; for (const pt of POINTS) viaS2.push(await now(comp, pt))
+        check('the same pixels as src(s2) with initFromOutput', viaS2.every((p, i) => same(p, viaAlias[i], 0)), `${JSON.stringify(viaS2[0])}`)
+
+        // ---- 2. the direct present: another Hydra's output on this canvas, this Hydra's own sketch idle
+        comp.present(h1.o[0])
+        await frame(h1, h2, comp)
+        const onScreenDirect = POINTS.map(pt => screen(pt))
+        check('present(output) shows the same pixels as the sketch src(A).out() did', onScreenDirect.every((p, i) => same(p, onScreenAlias[i], 0)) && onScreenDirect.some(p => p[0] + p[1] + p[2] > 30), `direct ${JSON.stringify(onScreenDirect[0])} combined ${JSON.stringify(onScreenAlias[0])}`)
+        comp.present(null)
+
+        // ---- 3. a transition evaluated afresh: the old picture holds until the new chain is ready, and how long that is
+        const fresh = async (label, text, want) => {
+          const before = await now(comp)
+          const t0 = performance.now()
+          let held = true, frames = 0, ms = -1, seen = before
+          const done = comp.eval(text)
+          for (; frames < 600; frames++) {
+            await frame(h1, h2, comp)
+            seen = await now(comp)
+            if (same(rgb(seen), want, 2)) { ms = performance.now() - t0; break }
+            if (!same(rgb(seen), rgb(before), 2)) held = false
+            await macro()
+          }
+          await done
+          check(`${label}: the old picture held until the new chain was in`, held && ms >= 0, `${ms.toFixed(1)} ms, ${frames} frames   (${JSON.stringify(rgb(before))} -> ${JSON.stringify(rgb(seen))})`)
+          return ms
+        }
+        await comp.eval('src(A).out()'); await settle(h1, h2, comp)
+        const A0 = rgb(await now(h1))
+        const delays = {}
+        comp.synth.p.set(1)
+        delays['dissolve, first time'] = await fresh('dissolve, first time', 'src(A).blend(B, p).out()', [0, 255, 0])
+        comp.synth.A = alias(h2); comp.synth.B = alias(h1)
+        delays['dissolve, the other way'] = await fresh('dissolve, the other way', 'src(A).blend(B, p).out()', A0)
+        comp.synth.A = alias(h1); comp.synth.B = alias(h2)
+        // A transition that draws on two outputs (a mask in o3, read by o0 a frame late): its chains come in on
+        // different frames, so shown as it comes it has a wrong frame or two. Warmed up unseen it has none:
+        // the scene stays on the canvas (present(output, { run: true })) until nothing is building and two frames
+        // have passed, and only then is the compositor's own output shown.
+        const WIPE = 'shape(4, () => p * 3, 0.01).out(o3)\nsrc(A).mult(src(o3).invert()).add(src(B).mult(src(o3))).out()'
+        {
+          const before = await now(comp), odd = []
+          const done = comp.eval(WIPE)
+          for (let f = 0; f < 60; f++) { await frame(h1, h2, comp); const seen = rgb(await now(comp)); if (!same(seen, rgb(before), 2) && !same(seen, [0, 255, 0], 2)) odd.push(JSON.stringify(seen)); await macro() }
+          await done
+          note(`      a two-output transition shown as it comes in: ${odd.length} frame(s) that are neither the old picture nor the new ${odd.slice(0, 3).join(' ')}`)
+          window.__oddFrames = odd.length
+        }
+        await comp.eval('src(A).out()'); await settle(h1, h2, comp)
+        {
+          const before = screen(), odd = []
+          const t0 = performance.now(); let ms = -1, clear = 0
+          comp.present(h1.o[0], { run: true })          // A stays on the canvas
+          const done = comp.eval(WIPE)
+          for (let f = 0; f < 600; f++) {
+            await frame(h1, h2, comp)
+            const seen = rgb(screen())
+            if (comp.wgslHydra.presentFrom) {
+              if (!same(seen, rgb(before), 2)) odd.push(JSON.stringify(seen))
+              clear = comp.building() ? 0 : clear + 1
+              if (clear > 2) { comp.present(null); ms = performance.now() - t0 }   // warmed: shown from the next frame
+            } else {
+              if (!same(seen, [0, 255, 0], 2)) odd.push(JSON.stringify(seen))
+              if (f > 40) break
+            }
+            await macro()
+          }
+          await done
+          delays['a wipe with a mask in o3, warmed up unseen'] = ms
+          check('a two-output transition warmed up unseen: the canvas goes from the old picture to the new with nothing between', ms >= 0 && odd.length === 0, `${ms.toFixed(1)} ms; odd frames ${odd.length} ${odd.slice(0, 3).join(' ')}`)
+        }
+        check('arithmetic on p inside a function reaches the shader', delays['a wipe with a mask in o3, warmed up unseen'] >= 0, 'the wipe is shape(4, () => p * 3): with p a NaN it would never come up full')
+
+        // ---- 4. Done: the scene that was B goes on with its own history, T-1, and the frame shown never repeats or skips
+        // B counts in alpha: a replace loop adding 1/255 a frame. Shown through blend(B, 1) and then presented directly.
+        h2.reset()
+        await h2.eval("solid(1, 1, 1, 0).out(o0, { blend: 'replace' })"); await settle(h2)
+        await h2.eval("src(o0).age(1 / 255).out(o0, { blend: 'replace' })")
+        await comp.eval('src(A).blend(B, p).out()')
+        await settle(h1, h2, comp)   // both chains in, counter running
+        const count = [], shown = []
+        const DONE_AT = 20, LEN = 44
+        for (let f = 0; f < LEN; f++) {
+          if (f === DONE_AT) {
+            comp.present(h2.o[0])                    // the new A, shown directly
+            comp.hush()                              // the transition's sketch is over
+            h1.reset()                               // the old A is the spare, clean
+          }
+          if (f < DONE_AT) await frame(h1, h2, comp); else await frame(h2, comp)
+          shown.push(screen()[0])                    // in the task that drew it, before anything is awaited
+          count.push((await now(h2))[3])
+        }
+        const steps = (a) => a.slice(1).map((v, i) => v - a[i])
+        const lag = count.map((v, i) => v - shown[i])
+        check('the scene counts one a frame through Done (its history is T-1)', steps(count).every(d => d === 1), `alpha ${count[0]} .. ${count[LEN - 1]}, steps ${[...new Set(steps(count))].join(',')}`)
+        check('the frame shown goes up by one a frame through Done: none twice, none skipped', steps(shown).every(d => d === 1), `shown ${shown.slice(DONE_AT - 3, DONE_AT + 3).join(' ')} around Done (scene ${count.slice(DONE_AT - 3, DONE_AT + 3).join(' ')}); steps ${[...new Set(steps(shown))].join(',')}`)
+        check('shown is the same frame combined and direct', new Set(lag).size === 1, `frames behind the scene: ${[...new Set(lag)].join(',')}`)
+
+        // ---- 5. the spare is clean: after reset() a sketch with no level 0 starts from nothing.
+        // A spare is not ticked, so no frame runs between the hush and the next scene's chain coming in. (An output
+        // with no chain that is ticked is cleared to opaque black each frame, and that hides the gap.)
+        const idle = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+        const TRAIL = 'solid(0, 1, 0, 0).out(o0, { level: 1 })'   // draws nothing: what shows is what the frame started from
+        await h1.eval('solid(1, 0, 0, 1).out()'); await settle(h1)
+        h1.o[1].setDepth(6); h1.o[0].measure()
+        h1.hush()
+        await h1.eval(TRAIL); await idle(400); await frame(h1); await frame(h1)
+        const afterHush = await now(h1)
+        await h1.eval('solid(1, 0, 0, 1).out()'); await settle(h1)
+        h1.reset()
+        await h1.eval(TRAIL); await idle(400); await frame(h1); await frame(h1)
+        const afterReset = await now(h1)
+        note(`      after hush() alone a sketch with no level 0 starts over ${JSON.stringify(afterHush)}: the last scene's picture`)
+        check('hush() alone leaves the last picture under the next scene (the gap reset() is for)', same(afterHush, [255, 0, 0, 255], 0), JSON.stringify(afterHush))
+        check('after reset() it starts from transparent black', same(afterReset, [0, 0, 0, 0], 0), JSON.stringify(afterReset))
+        check('reset() puts the rings back to two frames and stops measure()', h1.o[1].depth === 2 && h1.o[1].textures.length === 2 && !(h1.o[0].stats && h1.o[0].stats.enabled), `depth ${h1.o[1].depth}`)
+        h1.reset()
+
+        // ---- 6. loose ticking: the compositor before the scene, the scene at half rate, nobody waiting for anybody
+        comp.present(null)
+        comp.synth.A = alias(h2)
+        await comp.eval('src(A).out()'); await settle(h2, comp)
+        const loose = async (label, order, every) => {
+          const seen = []; let ticks = 0
+          for (let f = 0; f < 60; f++) {
+            const going = []
+            for (const h of order) {
+              if (h === h2 && f % every) continue
+              h.tick(16); going.push(h.frameDone); if (h === h2) ticks++
+            }
+            await Promise.all(going)
+            seen.push((await now(comp))[0])
+            await macro()
+          }
+          const d = steps(seen)
+          check(`${label}: never a stale frame`, d.every(v => v === 0 || v === 1) && Math.abs(seen[59] - seen[0] - ticks) <= 2, `rose ${seen[59] - seen[0]} over ${ticks} scene frames; steps ${[...new Set(d)].sort().join(',')}`)
+        }
+        await loose('scene then compositor, not awaited', [h2, comp], 1)
+        await loose('compositor then scene, not awaited', [comp, h2], 1)
+        await loose('scene at half rate', [comp, h2], 2)
+
+        // ---- 7. what a frame costs (frames awaited one after another: throughput, not a frame rate)
+        h1.reset(); h2.reset()
+        await h1.eval('osc(10, 0.1, 1).kaleid(4).modulate(noise(3), 0.1).out()')
+        await h2.eval('noise(4, 0.2).colorama(0.3).out()')
+        comp.synth.A = alias(h1); comp.synth.B = alias(h2); comp.synth.p.set(0.5)
+        await comp.eval('src(A).blend(B, p).out()')
+        await settle(h1, h2, comp)
+        const all = [h1, h2, comp]
+        const time = async (hs, { wait = true, together = false } = {}) => {
+          for (const h of all) h.wgslHydra.waitForGpu = wait
+          const run = async (n) => {
+            for (let f = 0; f < n; f++) {
+              if (together) { for (const h of hs) h.tick(16); await Promise.all(hs.map(h => h.frameDone)) } else await frame(...hs)
+              if (!wait) await device.queue.onSubmittedWorkDone()
+            }
+          }
+          await run(10)
+          const t0 = performance.now(); await run(N)
+          for (const h of all) h.wgslHydra.waitForGpu = true
+          return (performance.now() - t0) / N
+        }
+        const costs = {}
+        h1.presenting = h2.presenting = true
+        costs['combined, scenes also blit to their own canvases (as today)'] = await time(all)
+        h1.presenting = h2.presenting = false
+        costs['combined, scenes not presenting'] = await time(all)
+        costs['combined, the three ticked together (as the stage loop does)'] = await time(all, { together: true })
+        costs['combined, one wait a frame in place of three'] = await time(all, { wait: false })
+        comp.present(h1.o[0])
+        costs['direct: one scene ticked, presented'] = await time([h1, comp])
+        costs['direct, one wait a frame'] = await time([h1, comp], { wait: false })
+        comp.present(null)
+        note(''); note(`a frame, mean of ${N} at ${W} x ${H} (ms):`)
+        for (const [k, v] of Object.entries(costs)) note(`  ${v.toFixed(2).padStart(7)}  ${k}`)
+        note(''); note('a transition evaluated afresh, until its first frame (ms):')
+        for (const [k, v] of Object.entries(delays)) note(`  ${v.toFixed(1).padStart(7)}  ${k}`)
+
+        const failed = results.filter(r => !r.ok)
+        window.__fx = { size: [W, H], results, delays, costs, count, shown }
+        note(''); note(failed.length ? `FAILED ${failed.length} of ${results.length}` : `ALL ${results.length} PASS`)
+        console.log('FX-TEST\n' + lines.join('\n'))
+        document.title = failed.length ? `FAIL ${failed.length}` : `PASS ${results.length}`
+      } catch (e) {
+        console.error(e); note(`ERROR ${e.message}\n${e.stack}`); window.__fx = { error: e.message, lines }; document.title = `ERROR ${e.message}`
+      }
+    </script>
+  </body>
+</html>

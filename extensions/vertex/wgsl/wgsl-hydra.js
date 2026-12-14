@@ -1247,6 +1247,15 @@ class wgslHydra {
 			   console.log("One Shot is set for requestAnimationFrame");
 				 fired = true;
 			}
+		// hydra.present(output): this canvas shows another Hydra's output (same device) and this Hydra's own outputs
+		// stand idle: nothing steps, nothing draws. The frame shown is the last finished one, getTexture(1), the frame
+		// a chain reading that output would get, so the picture is the same frame whether presented or combined.
+		// present(output, { run: true }): its own outputs are drawn all the same, unseen (see the end of the frame).
+		if (this.presentFrom && !this.presentRun) {
+			const tex = this.presentFrom.getFrame ? this.presentFrom.getFrame(1) : undefined;
+			if (tex && this.presenting !== false) await this.fboRenderer.refreshCanvas(tex);
+			return;
+		}
 		// Create a master command encoder.
     const commandEncoder = this.device.createCommandEncoder();
 
@@ -1505,8 +1514,16 @@ class wgslHydra {
     this.device.queue.submit([commandEncoder.finish()]);
     if (statsPending.length) this._gpuStats.read(statsPending);
 
-    await this.device.queue.onSubmittedWorkDone();
- 
+    if (this.waitForGpu !== false) await this.device.queue.onSubmittedWorkDone();
+    // createHydra({ present: false }): the outputs are drawn and nothing goes to the canvas (a Hydra whose
+    // picture is only read by another, on a canvas nobody sees)
+    if (this.presenting === false) return;
+    if (this.presentFrom) {   // running unseen: the canvas has the other Hydra's output
+      const tex = this.presentFrom.getFrame ? this.presentFrom.getFrame(1) : undefined;
+      if (tex) await this.fboRenderer.refreshCanvas(tex);
+      return;
+    }
+
     if (this.showQuad) {
 			await this.fboGridRenderer.refreshCanvases(
 				this.outputChannelObjects.map(o => o.getCurrentTexture())

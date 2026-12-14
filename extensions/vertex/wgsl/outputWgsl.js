@@ -88,6 +88,24 @@ class OutputWgsl {
     return this.views[delayedIndex(this.pingPongs, this.depth, delay)]
   }
 
+  // The same frame as a GPUTexture (getTexture gives its view): what a presenter is handed, hydra.present(o)
+  getFrame(delay = 1) {
+    return this.textures && this.textures[delayedIndex(this.pingPongs, this.depth, delay)]
+  }
+
+  // Every frame of the ring back to transparent black: the ground nothing has drawn on (reset())
+  clearFrames() {
+    if (!this._device || !this.views) return this
+    const encoder = this._device.createCommandEncoder()
+    for (const view of this.views) {
+      encoder.beginRenderPass({
+        colorAttachments: [{ view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }]
+      }).end()
+    }
+    this._device.queue.submit([encoder.finish()])
+    return this
+  }
+
   // Texture source for k frames ago: src(o0.delay(12)); k may be a function
   delay(k) {
     return makeDelayProxy(this, k)

@@ -135,6 +135,7 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     const p = () => p.value
     p.value = value
     p.set = (v) => { p.value = v; return p }
+    p.valueOf = () => p.value   // so a param does arithmetic inside a function: osc(() => p * 2)
     p.isParam = true
     return p
   }
@@ -143,6 +144,7 @@ export function createPlay ({ now, bpm = () => 60, beat = null, warn = (...a) =>
     let own = null   // where it lands when used as a function: made on first use
     const s = () => s.param.value
     Object.defineProperty(s, 'param', { get: () => own || (own = param(sample(st, 0, false)[0])) })
+    s.valueOf = () => s.param.value   // as a param: osc(() => wob * 2)
     s.isSeries = true
     s.at = (seconds, loop = st.loop) => sample(st, seconds, loop)[0]
     s.sample = (seconds, loop = st.loop) => sample(st, seconds, loop)     // [value, done]

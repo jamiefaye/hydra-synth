@@ -310,3 +310,18 @@ test('players and cues live while their evaluation has a picture, and go when it
   // the full clear takes everything
   reset(); assert.equal(players.size, 0); assert.equal(cues.size, 0)
 })
+
+test('a param and a series do arithmetic inside a function', () => {
+  const { param, series, play, at } = rig()
+  const p = param(0.5)
+  assert.equal(p * 2, 1)
+  assert.equal(p + 1, 1.5)
+  p.set(2)
+  assert.equal(p * 1.5, 3)
+  assert.equal(p(), 2)              // and is still the function a chain is given
+  assert.ok(p > 1)
+  const s = series([0, 10, 1, 20])
+  play(s)
+  at(1.5)
+  assert.equal(s * 2, 40)
+})
