@@ -13,21 +13,45 @@
  * To a reader that does not know them they are comments in the sketch, so an older player shows
  * the sketch as before and simply plays no cues.
  *
- * An entry: { dur, mark, key, sketch, cues: [{ n, at }] }. dur 0 means "the player's default".
+ * A `//@ fx NAME SECONDS` line says how the sketch arrives: by the transition of that name, over
+ * that many seconds (`//@ fx cut`, `//@ fx dissolve 0.5`, `//@ fx iris`: the transition's own
+ * length). What stands after the seconds is kept as written, for arguments to come. The last such
+ * line of a sketch is the one. A host takes a transition only for a `key` scene; an older player
+ * reads the line as a comment and cuts.
+ *
+ * An entry: { dur, mark, key, sketch, cues: [{ n, at }] }, and `fx: { name, dur?, args? }` when it
+ * has such a line. dur 0 means "the player's default".
  */
 const CUE_RE = /^\/\/@\s*cue\s+(\d+)\s+at\s+(-?\d+(?:\.\d+)?)\s*$/
+const FX_RE = /^\/\/@\s*fx\s+([^\s\d][^\s]*)(?:\s+(\d+(?:\.\d+)?))?(?:\s+(\S.*?))?\s*$/
+
+/** `//@ fx ...` as { name, dur?, args? }, or null when the line is not one. */
+export function readFx (line) {
+  const m = FX_RE.exec(String(line))
+  if (!m) return null
+  const fx = { name: m[1] }
+  if (m[2] !== undefined) fx.dur = Number(m[2])
+  if (m[3]) fx.args = m[3]
+  return fx
+}
+/** An entry's fx as the words after `//@ fx `. */
+export function fxWords (fx) {
+  return [fx.name, fx.dur >= 0 ? String(Math.round(fx.dur * 1000) / 1000) : '', fx.args || ''].filter(Boolean).join(' ')
+}
 
 export function parseInAct (text) {
   const out = []
   const lines = String(text).split(/\r\n|\n/)
   const noHead = () => ({ dur: 0, mark: false, key: false })
-  let working = []; let cues = []; let runL = 0
+  let working = []; let cues = []; let fx = null; let runL = 0
   // a //+ line belongs to the sketch below it. head: what the last //+ line said, waiting for
   // that sketch's first line; info: the same for the sketch being gathered
   let head = noHead(); let info = noHead()
   const push = () => {
-    out.push({ dur: info.dur, mark: info.mark, key: info.key, sketch: working.join('\n'), cues: cues.sort((a, b) => a.at - b.at) })
-    working = []; cues = []
+    const ent = { dur: info.dur, mark: info.mark, key: info.key, sketch: working.join('\n'), cues: cues.sort((a, b) => a.at - b.at) }
+    if (fx) ent.fx = fx
+    out.push(ent)
+    working = []; cues = []; fx = null
   }
   for (const ln of lines) {
     if (ln.trim() === '' || ln.startsWith('----')) { runL++; continue }
@@ -43,12 +67,19 @@ export function parseInAct (text) {
     if (runL >= 3 && working.length > 0) push()
     const cue = CUE_RE.exec(ln)
     if (cue) {   // the sketch's, not part of its text; before any code it still begins the entry
-      if (working.length === 0 && cues.length === 0) { info = head; head = noHead() }
+      if (working.length === 0 && cues.length === 0 && !fx) { info = head; head = noHead() }
       cues.push({ n: Number(cue[1]), at: Math.max(0, Number(cue[2])) })
       runL = 0
       continue
     }
-    if (working.length === 0 && cues.length === 0) { info = head; head = noHead() }
+    const how = readFx(ln)
+    if (how) {   // the sketch's, as a cue line is
+      if (working.length === 0 && cues.length === 0 && !fx) { info = head; head = noHead() }
+      fx = how
+      runL = 0
+      continue
+    }
+    if (working.length === 0 && cues.length === 0 && !fx) { info = head; head = noHead() }
     runL = 0
     working.push(ln)
   }
@@ -108,6 +139,7 @@ export function writeInAct (entries) {
     head += ' ' + i
     if (ent.timeStamp) head += ' ' + new Date(ent.timeStamp).toISOString()
     buf.push(head + '\n')
+    if (ent.fx && ent.fx.name) buf.push(`//@ fx ${fxWords(ent.fx)}\n`)
     for (const c of ent.cues || []) buf.push(`//@ cue ${c.n} at ${secs(c.at)}\n`)
     buf.push(ent.sketch)
     buf.push('\n\n\n\n')

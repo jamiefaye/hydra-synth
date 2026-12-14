@@ -63,3 +63,22 @@ test('a paste is read whatever it is: InAct text, a bare sketch, Hydra links, th
   assert.equal(readPasted('{ a: 1 }').length, 1)
   assert.deepEqual(readPasted(''), [])
 })
+
+test('an fx line says how a sketch arrives, and comes back as written', async () => {
+  const { readFx } = await import('./inact-format.js')
+  const text = '//+ 12 key\n//@ fx iris 2\n//@ cue 1 at 3\nosc(1).out()\n\n\n\n//+ 5 key\nosc(2).out()\n//@ fx cut\n\n\n\n//+ 5\nosc(3).out()\n\n\n\n//+ 8 key\n//@ fx wipe 1.5 from=right soft=0.1\nosc(4).out()\n'
+  const a = parseInAct(text)
+  assert.deepEqual(a.map(p => p.fx), [{ name: 'iris', dur: 2 }, { name: 'cut' }, undefined, { name: 'wipe', dur: 1.5, args: 'from=right soft=0.1' }])
+  assert.deepEqual(a.map(p => p.sketch), ['osc(1).out()', 'osc(2).out()', 'osc(3).out()', 'osc(4).out()'])   // never part of the sketch
+  assert.deepEqual(a.map(p => [p.dur, p.key]), [[12, true], [5, true], [5, false], [8, true]])
+  assert.deepEqual(a[0].cues, [{ n: 1, at: 3 }])
+  assert.ok(!('fx' in a[2]))                                  // a sketch with no such line has no fx at all
+  const again = parseInAct(writeInAct(a))
+  assert.deepEqual(again, a)
+  assert.match(writeInAct(a), /\/\/\+ 12 key 0\n\/\/@ fx iris 2\n\/\/@ cue 1 at 3\nosc\(1\)/)
+  assert.deepEqual(readFx('//@ fx dissolve'), { name: 'dissolve' })
+  assert.equal(readFx('//@ fx'), null)
+  assert.equal(readFx('//@ fx 2'), null)                      // a length with no name is nothing
+  assert.equal(readFx('// @fx iris'), null)
+  assert.deepEqual(parseInAct('//@ fx iris\n//@ fx dissolve 3\nosc().out()')[0].fx, { name: 'dissolve', dur: 3 })   // the last one
+})
