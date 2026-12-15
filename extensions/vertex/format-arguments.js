@@ -152,7 +152,9 @@ export default function formatArguments(transform, startIndex, synthContext) {
         typedArg.value = () => (x.getTexture())
         typedArg.isUniform = true
         // an output (or a delay tap of one), as opposed to an external source: WGSL reads these with y turned over
-        typedArg.isOutput = x.type === 'delay' || typeof x.flipPingPong === 'function'
+        // (so does another Hydra's output handed over as a bare { getTexture }: it says so with isOutput: true.
+        // Without it a compositor's src(A) showed the other Hydra's picture upside down, seen 2026-12-15 with text)
+        typedArg.isOutput = x.type === 'delay' || typeof x.flipPingPong === 'function' || x.isOutput === true
       } else {
         // if passing in a texture reference, when function asks for vec4, convert to vec4
         if (typedArg.value.getTexture && input.type === 'vec4') {

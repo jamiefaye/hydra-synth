@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hydra text test</title>
+    <style>
+      body { margin: 0; background: #222; }
+      canvas { width: 640px; height: 360px; display: block; }
+      #status { position: fixed; top: 4px; left: 4px; color: white; font-family: monospace; font-size: 12px; background: rgba(0,0,0,0.5); padding: 2px 4px; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <div id="status">Loading...</div>
+    <canvas id="c" width="640" height="360"></canvas>
+    <script type="module">
+      // mode = gl | gpu (text() is createHydra's). Three checks, reported in the title and console:
+      //  1. upright: a big L on o1 has ink in three quarters of its box and none in the top right
+      //     (mirrored or upside down, the empty quarter is another one)
+      //  2. over a picture: layer(text) on o2 leaves the ground where there is no ink and puts the
+      //     ink's colour where there is
+      //  3. a function for the words is drawn again when its answer changes, and a text no chain
+      //     asks for gives its texture back
+      //  4. (gpu) the L in another Hydra, read here with src() as a compositor reads a scene, is still an L
+      // Then it leaves a picture up to look at.
+      const q = new URLSearchParams(location.search)
+      const mode = q.get('mode') || 'gl'
+      const status = document.getElementById('status')
+      const canvas = document.getElementById('c')
+      const say = (t) => { status.textContent = t; console.log('TEXT-TEST', t); document.title = t }
+      try {
+        const { createHydra } = await import('../extensions/vertex/index-webgpu.js')
+        const hydra = await createHydra({ canvas, width: 640, height: 360, detectAudio: false, makeGlobal: true, numOutputs: 4, preserveDrawingBuffer: true, autoLoop: false, useWGSL: mode === 'gpu' })
+        window.__hydra = hydra
+        const w = 640, h = 360
+        const read = async (out) => {
+          if (mode === 'gpu') {
+            const device = hydra.wgslHydra.device, tex = out.getFrame(1), bpr = w * 4
+            const buf = device.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+            const enc = device.createCommandEncoder()
+            enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr }, { width: w, height: h })
+            device.queue.submit([enc.finish()]); await buf.mapAsync(GPUMapMode.READ)
+            const d = new Uint8Array(buf.getMappedRange()).slice(); buf.unmap()
+            const bgr = hydra.wgslHydra.outputFormat === 'bgra8unorm'
+            // rows as the output holds them: the picture's top is the last row (as the blit to the canvas reads it)
+            return (x, y) => { const i = ((h - 1 - y) * w + x) * 4; return bgr ? [d[i + 2], d[i + 1], d[i]] : [d[i], d[i + 1], d[i + 2]] }
+          }
+          // an output's first row is the picture's top (the blit to the canvas turns it over), so y is the row
+          const d = hydra.regl.read({ framebuffer: out.getTexture(1) })
+          return (x, y) => { const i = (y * w + x) * 4; return [d[i], d[i + 1], d[i + 2]] }
+        }
+        const settle = async (n = 6) => { for (let i = 0; i < n; i++) { hydra.tick(16); await new Promise(r => setTimeout(r, 30)) } }
+        const fails = []
+
+        // 1. upright
+        text('L', { size: 0.9, font: 'Arial, Helvetica, sans-serif' }).out(o1)
+        solid(0.1, 0.2, 0.6).layer(text('HI', { size: 0.5, color: '#ffcc00' })).out(o2)
+        await settle(12)
+        let at = await read(o1)
+        const quarter = (x0, x1, y0, y1) => { let n = 0; for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) if (at(x, y)[0] > 128) n++; return n }
+        // the ink's own box, then its four quarters
+        let L = w, R = 0, T = h, B = 0
+        for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (at(x, y)[0] > 128) { L = Math.min(L, x); R = Math.max(R, x); T = Math.min(T, y); B = Math.max(B, y) }
+        const mx = (L + R) >> 1, my = (T + B) >> 1
+        const qs = { topLeft: quarter(L, mx, T, my), topRight: quarter(mx, R, T, my), bottomLeft: quarter(L, mx, my, B), bottomRight: quarter(mx, R, my, B) }
+        const upright = R > L && qs.topRight * 4 < qs.bottomRight && qs.topRight * 4 < qs.topLeft && qs.bottomLeft > 0
+        if (!upright) fails.push(`the L does not read as an L: ${JSON.stringify(qs)}`)
+
+        // 2. over a picture
+        at = await read(o2)
+        const ground = at(10, 10), corner = at(630, 350)
+        let ink = 0; for (let y = 100; y < 260; y += 2) for (let x = 100; x < 540; x += 2) { const p = at(x, y); if (p[0] > 200 && p[1] > 150 && p[2] < 80) ink++ }
+        const blue = p => p[2] > 120 && p[0] < 60
+        if (!blue(ground) || !blue(corner)) fails.push(`the ground under the words is not the picture: ${ground} ${corner}`)
+        if (ink < 200) fails.push(`no ink of the words' colour over the picture (${ink})`)
+
+        // 3. a function's answer, and textures given back
+        let words = 'I'
+        text(() => words, { size: 0.9, font: 'Arial, Helvetica, sans-serif' }).out(o3)
+        await settle(8)
+        at = await read(o3)
+        const lit = () => { let n = 0; for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (at(x, y)[0] > 128) n++; return n }
+        const one = lit()
+        words = 'WWW'; await settle(8); at = await read(o3)
+        const three = lit()
+        if (!(three > one * 2)) fails.push(`the words did not change with the function's answer (${one} then ${three})`)
+        const before = hydra.textLib.count()
+        hush(); await settle(4)
+        for (let i = 0; i < 200; i++) hydra.tick(16)
+        const after = hydra.textLib.count()
+        if (!(before >= 3 && after === 0)) fails.push(`textures not given back: ${before} held, then ${after}`)
+
+        // 4. (gpu) another Hydra's output read by this one, as a compositor reads a scene: still an L
+        let across = 'n/a'
+        if (mode === 'gpu') {
+          const scene = await createHydra({ useWGSL: true, gpuDevice: hydra.wgslHydra.device, canvas: new OffscreenCanvas(w, h), width: w, height: h, makeGlobal: false, autoLoop: false, present: false, detectAudio: false })
+          await scene.eval(`text('L', { size: 0.9, font: 'Arial, Helvetica, sans-serif' }).out()`)
+          src({ isOutput: true, getTexture: () => scene.o[0].getTexture() }).out(o1)
+          for (let i = 0; i < 12; i++) { scene.tick(16); hydra.tick(16); await new Promise(r => setTimeout(r, 30)) }
+          at = await read(o1)
+          L = w; R = 0; T = h; B = 0
+          for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (at(x, y)[0] > 128) { L = Math.min(L, x); R = Math.max(R, x); T = Math.min(T, y); B = Math.max(B, y) }
+          const ax = (L + R) >> 1, ay = (T + B) >> 1
+          const a = { topLeft: quarter(L, ax, T, ay), topRight: quarter(ax, R, T, ay), bottomLeft: quarter(L, ax, ay, B), bottomRight: quarter(ax, R, ay, B) }
+          across = JSON.stringify(a)
+          if (!(R > L && a.topRight * 4 < a.bottomRight && a.topRight * 4 < a.topLeft)) fails.push(`another Hydra's output does not read as an L through src(): ${across}`)
+          scene._destroy(); hush()
+        }
+
+        // something to look at
+        osc(8, 0.05, 1.2).layer(text('Hydra text\n' + mode, { size: 0.22, font: 'Georgia', style: 'italic', stroke: 'black' })).out(o0)
+        render(o0)
+        const loop = () => { hydra.tick(16); requestAnimationFrame(loop) }; loop()
+        say(`${fails.length ? 'FAIL' : 'PASS'} text ${mode}: L ${JSON.stringify(qs)} · ink ${ink} · ${one} -> ${three} · textures ${before} -> ${after} · across ${across}${fails.length ? '\n' + fails.join('\n') : ''}`)
+      } catch (err) {
+        say(`FAIL text ${mode}: ${err && err.stack ? err.stack : err}`)
+      }
+    </script>
+  </body>
+</html>

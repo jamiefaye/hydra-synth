@@ -13,6 +13,7 @@ import { OutputWgsl } from './wgsl/outputWgsl.js'
 // Extension-specific imports
 import { Deglobalize } from './Deglobalize.js'
 import { makeWait, any, all } from './sequence-waits.js'
+import { createTextLib } from './text-source.js'
 import { createPlay } from '../play/play.js'
 
 // We need these from hydra-synth for initialization
@@ -147,6 +148,15 @@ export async function createHydra({
     beat: () => { const c = hydra.clock; const t = typeof performance !== 'undefined' ? performance.now() : 0; return c && c.following(t) ? c.beat(t) : hydra.synth.time * hydra.synth.bpm / 60 },
     warn: (...a) => console.warn('[hydra]', ...a) })
   Object.assign(hydra.synth, { series: playLib.series, param: playLib.param, play: playLib.play, cue: playLib.cue, any, all })
+  // text('words', options): words as a source (text-source.js). The backend is asked for when a
+  // text is first drawn, by which time it is made
+  const textLib = hydra.textLib = createTextLib({
+    src: (o) => hydra.synth.src(o),
+    size: () => [hydra.width, hydra.height],
+    get regl () { return hydra.wgslHydra ? null : hydra.regl },
+    get device () { return hydra.wgslHydra ? hydra.wgslHydra.device : null },
+  })
+  hydra.synth.text = textLib.text
   hydra._detachCueKeys = playLib.attachKeys(typeof document !== 'undefined' ? document : null)
 
   // Determine precision
@@ -694,6 +704,7 @@ export async function createHydra({
    */
   hydra._destroy = function() {
     hydra.hush()
+    textLib.destroy()
     if (hydra.looper) {
       hydra.looper.stop()
       delete hydra.looper
@@ -793,6 +804,7 @@ function createTick(hydra) {
     }
 
     hydra.sweepPlay()
+    hydra.textLib.sweep()   // a text() no chain asks for any more gives its texture back
 
     // Players first, so a sequence waiting on one goes on in the frame it ends
     hydra.playLib.tick()
