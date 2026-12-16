@@ -1256,6 +1256,14 @@ class wgslHydra {
 			if (tex && this.presenting !== false) await this.fboRenderer.refreshCanvas(tex);
 			return;
 		}
+		// What this frame costs, for a host that keeps count (onTiming, below): `cpu` is this function's
+		// own time on the main thread up to the submit, in the stretches between its awaits (other Hydras
+		// run in those gaps and are not counted); `late` is the part of it after the first await, which a
+		// host timing the call to tick() has not seen.
+		const clock = typeof performance !== 'undefined' ? performance : Date;
+		let seg = clock.now(); let cpu = 0; let late = 0; let yielded = false;
+		const pause = () => { const d = clock.now() - seg; cpu += d; if (yielded) late += d; };
+		const resume = () => { yielded = true; seg = clock.now(); };
 		// Create a master command encoder.
     const commandEncoder = this.device.createCommandEncoder();
 
@@ -1489,8 +1497,10 @@ class wgslHydra {
 					}],
 				};
 
-				let ubgData = await this.fillBindGroup(chan);
-				let ubg = await this.device.createBindGroup(ubgData);
+				const filling = this.fillBindGroup(chan);
+				pause(); let ubgData = await filling; resume();
+				let ubg = this.device.createBindGroup(ubgData);
+				pause(); await null; resume();   // the yield there has always been here
 
 				if (trace) console.timeStamp("pass");
 				const passEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
@@ -1514,7 +1524,14 @@ class wgslHydra {
     this.device.queue.submit([commandEncoder.finish()]);
     if (statsPending.length) this._gpuStats.read(statsPending);
 
+    pause();
+    const submitted = clock.now();
     if (this.waitForGpu !== false) await this.device.queue.onSubmittedWorkDone();
+    // `gpu`: from the submit until the device had done everything submitted to it, this frame's work
+    // and whatever other Hydras on the device had queued before it: how far behind the GPU is, not
+    // this Hydra's share. null when the wait is switched off (waitForGpu = false).
+    this.timing = { cpu, late, gpu: this.waitForGpu !== false ? clock.now() - submitted : null };
+    if (this.onTiming) { try { this.onTiming(this.timing); } catch (e) { /* a host's count never stops a frame */ } }
     // createHydra({ present: false }): the outputs are drawn and nothing goes to the canvas (a Hydra whose
     // picture is only read by another, on a canvas nobody sees)
     if (this.presenting === false) return;
