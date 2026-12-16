@@ -1,4 +1,4 @@
-import { parseInAct, scheduleCues, writeInAct } from './inact-format.js'
+import { inSeconds, parseInAct, scheduleCues, writeInAct } from './inact-format.js'
 
 /**
  * InAct State - Core recording/playback logic for Hydra sketches
@@ -372,11 +372,14 @@ class InActState {
     this.updateText(entry.sketch, sketchInfo, e, what)
     // the cues pressed while this sketch was recorded, pressed again (pressCue is the host's)
     if (this.cuesOff) this.cuesOff()
-    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) })
+    // times in beats (`//+ 16b`, a cue `at 4b`) are seconds here, at Hydra's bpm when the sketch
+    // comes up: this player keeps no count of beats (hyg's does)
+    const bpm = typeof window !== 'undefined' && window.bpm > 0 ? window.bpm : 0
+    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) }, { bpm })
 
     if (this.realTimePlayback) {
       this.clearTimer()
-      let dur = entry.dur
+      let dur = inSeconds(entry.dur, entry.unit, bpm)
       if (dur <= 0) dur = this.statusObj.defaultDur || this.defaultDuration
       if (this.statusObj.maxDur && dur > this.statusObj.maxDur) dur = this.statusObj.maxDur
       this.startTimer(dur)

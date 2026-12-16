@@ -19,11 +19,31 @@
  * line of a sketch is the one. A host takes a transition only for a `key` scene; an older player
  * reads the line as a comment and cuts.
  *
+ * Any of the three times may be in beats: a `b` straight after the number (`//+ 16b key`,
+ * `//@ cue 1 at 4b`, `//@ fx dissolve 2b`; parts of a beat are decimals, `2.5b`). A time is always
+ * a length counted from where its own sketch came up, never a place in the song or the show, so
+ * a sketch can be moved, copied or taken out in a text editor and nothing else needs changing.
+ * A player that follows a tempo counts beats; one that does not reads the number as seconds.
+ *
  * An entry: { dur, mark, key, sketch, cues: [{ n, at }] }, and `fx: { name, dur?, args? }` when it
- * has such a line. dur 0 means "the player's default".
+ * has such a line. dur 0 means "the player's default". The entry, a cue or the fx has `unit: 'b'`
+ * when its time is in beats (and no `unit` at all when it is in seconds).
  */
-const CUE_RE = /^\/\/@\s*cue\s+(\d+)\s+at\s+(-?\d+(?:\.\d+)?)\s*$/
-const FX_RE = /^\/\/@\s*fx\s+([^\s\d][^\s]*)(?:\s+(\d+(?:\.\d+)?))?(?:\s+(\S.*?))?\s*$/
+export const BEATS = 'b'
+const CUE_RE = /^\/\/@\s*cue\s+(\d+)\s+at\s+(-?\d+(?:\.\d+)?)(b)?\s*$/
+const FX_RE = /^\/\/@\s*fx\s+([^\s\d][^\s]*)(?:\s+(\d+(?:\.\d+)?)(b)?(?=\s|$))?(?:\s+(\S.*?))?\s*$/
+const LEN_RE = /^(\d+(?:\.\d+)?)(b)?$/
+
+/** A time as typed (`2.5`, `16b`): { v, unit? }, or null when it is not one. */
+export function readLength (word) {
+  const m = LEN_RE.exec(String(word ?? '').trim().replace(/\s+(?=b$)/, ''))
+  if (!m) return null
+  return m[2] ? { v: Number(m[1]), unit: BEATS } : { v: Number(m[1]) }
+}
+/** A time as it is written: the number, with a `b` when it is in beats. */
+export const lengthWord = (v, unit) => String(Math.round(v * 1000) / 1000) + (unit === BEATS ? 'b' : '')
+/** A time in seconds, whatever it is in: beats at `bpm` (120 when there is no tempo to go by). */
+export const inSeconds = (v, unit, bpm) => (unit === BEATS ? v * 60 / (bpm > 0 ? bpm : 120) : v)
 
 /** `//@ fx ...` as { name, dur?, args? }, or null when the line is not one. */
 export function readFx (line) {
@@ -31,12 +51,44 @@ export function readFx (line) {
   if (!m) return null
   const fx = { name: m[1] }
   if (m[2] !== undefined) fx.dur = Number(m[2])
-  if (m[3]) fx.args = m[3]
+  if (m[2] !== undefined && m[3]) fx.unit = BEATS
+  if (m[4]) fx.args = m[4]
   return fx
 }
 /** An entry's fx as the words after `//@ fx `. */
 export function fxWords (fx) {
-  return [fx.name, fx.dur >= 0 ? String(Math.round(fx.dur * 1000) / 1000) : '', fx.args || ''].filter(Boolean).join(' ')
+  return [fx.name, fx.dur >= 0 ? lengthWord(fx.dur, fx.unit) : '', fx.args || ''].filter(Boolean).join(' ')
+}
+
+const r3 = v => Math.round(v * 1000) / 1000
+const nearest = (v, step) => Math.round(v / step) * step
+/**
+ * An entry with its times in beats: what it has in seconds (how long it stays, its cues, its
+ * transition) becomes the nearest beats at `bpm`: a scene whole beats and never less than one,
+ * a cue or a transition quarters of a beat. A time already in beats, and a scene on the default
+ * time, stay as they are. The same entry is given back when nothing in it changed.
+ */
+export function entryInBeats (ent, bpm) {
+  if (!(bpm > 0)) return ent
+  const per = 60 / bpm; let changed = false
+  const out = { ...ent }
+  if (ent.dur > 0 && ent.unit !== BEATS) { out.dur = Math.max(1, nearest(ent.dur / per, 1)); out.unit = BEATS; changed = true }
+  if ((ent.cues || []).some(c => c.unit !== BEATS)) {
+    out.cues = ent.cues.map(c => (c.unit === BEATS ? c : { ...c, at: r3(nearest(c.at / per, 0.25)), unit: BEATS })); changed = true
+  }
+  if (ent.fx && ent.fx.dur >= 0 && ent.fx.unit !== BEATS) { out.fx = { ...ent.fx, dur: r3(nearest(ent.fx.dur / per, 0.25)), unit: BEATS }; changed = true }
+  return changed ? out : ent
+}
+/** The other way: an entry's times in beats as seconds at `bpm`, to the millisecond. */
+export function entryInSeconds (ent, bpm) {
+  if (!(bpm > 0)) return ent
+  const per = 60 / bpm; let changed = false
+  const plain = (thing, v) => { const { unit, ...rest } = thing; return { ...rest, ...v } }
+  let out = ent
+  if (ent.unit === BEATS) { out = plain(ent, ent.dur > 0 ? { dur: r3(ent.dur * per) } : {}); changed = true } else out = { ...ent }
+  if ((ent.cues || []).some(c => c.unit === BEATS)) { out.cues = ent.cues.map(c => (c.unit === BEATS ? plain(c, { at: r3(c.at * per) }) : c)); changed = true }
+  if (ent.fx && ent.fx.unit === BEATS) { out.fx = plain(ent.fx, ent.fx.dur >= 0 ? { dur: r3(ent.fx.dur * per) } : {}); changed = true }
+  return changed ? out : ent
 }
 
 export function parseInAct (text) {
@@ -49,6 +101,7 @@ export function parseInAct (text) {
   let head = noHead(); let info = noHead()
   const push = () => {
     const ent = { dur: info.dur, mark: info.mark, key: info.key, sketch: working.join('\n'), cues: cues.sort((a, b) => a.at - b.at) }
+    if (info.unit && info.dur > 0) ent.unit = info.unit
     if (fx) ent.fx = fx
     out.push(ent)
     working = []; cues = []; fx = null
@@ -60,7 +113,7 @@ export function parseInAct (text) {
       if (rest.startsWith('dur=')) rest = rest.substring(4).trim()
       const tokens = rest.split(' ')
       head = noHead()
-      if (tokens.length > 0) { const dur = Number.parseFloat(tokens[0]); head.dur = isNaN(dur) ? 1.0 : dur }
+      if (tokens.length > 0) { const dur = Number.parseFloat(tokens[0]); head.dur = isNaN(dur) ? 1.0 : dur; if (/^[\d.]+b$/.test(tokens[0])) head.unit = BEATS }
       for (let i = 1; i < tokens.length; ++i) { if (tokens[i] === 'key') head.key = true; else if (tokens[i] === 'mark') head.mark = true }
       continue
     }
@@ -68,7 +121,7 @@ export function parseInAct (text) {
     const cue = CUE_RE.exec(ln)
     if (cue) {   // the sketch's, not part of its text; before any code it still begins the entry
       if (working.length === 0 && cues.length === 0 && !fx) { info = head; head = noHead() }
-      cues.push({ n: Number(cue[1]), at: Math.max(0, Number(cue[2])) })
+      cues.push({ n: Number(cue[1]), at: Math.max(0, Number(cue[2])), ...(cue[3] ? { unit: BEATS } : {}) })
       runL = 0
       continue
     }
@@ -120,8 +173,6 @@ export function readPasted (text) {
   return parseInAct(src)
 }
 
-const secs = (t) => String(Math.round(t * 1000) / 1000)
-
 /**
  * Entries as text. An entry may carry `timeStamp` (ms, a recording): its time is then the gap to
  * the next entry's (0 for the last), and the header ends with its number and the date, as it always has.
@@ -133,14 +184,14 @@ export function writeInAct (entries) {
     if (ent.timeStamp) {
       dT = i < entries.length - 1 ? Math.max(0, entries[i + 1].timeStamp - ent.timeStamp) / 1000 : 0
     } else dT = ent.dur > 0 ? ent.dur : 0   // 0: the player's default, as it was read
-    let head = '//+ ' + dT
+    let head = '//+ ' + dT + (!ent.timeStamp && dT > 0 && ent.unit === BEATS ? 'b' : '')
     if (ent.key) head += ' key'
     if (ent.mark) head += ' mark'
     head += ' ' + i
     if (ent.timeStamp) head += ' ' + new Date(ent.timeStamp).toISOString()
     buf.push(head + '\n')
     if (ent.fx && ent.fx.name) buf.push(`//@ fx ${fxWords(ent.fx)}\n`)
-    for (const c of ent.cues || []) buf.push(`//@ cue ${c.n} at ${secs(c.at)}\n`)
+    for (const c of ent.cues || []) buf.push(`//@ cue ${c.n} at ${lengthWord(c.at, c.unit)}\n`)
     buf.push(ent.sketch)
     buf.push('\n\n\n\n')
   })
@@ -150,9 +201,14 @@ export function writeInAct (entries) {
 /**
  * The cues of one entry, played: schedule(entry, press) sets a timer for each and returns the way
  * to call them off (the next sketch came up, or the player stopped). setTimer / clearTimer are the
- * host's (setTimeout by default), so a test can stand in for them.
+ * host's (setTimeout by default), so a test can stand in for them. A cue timed in beats goes to
+ * `setBeatTimer(fn, beats)` / `clearBeatTimer` when the host counts beats; with none it is a
+ * timer like the others, its beats taken at `bpm`.
  */
-export function scheduleCues (entry, press, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  const timers = (entry && entry.cues ? entry.cues : []).map(c => setTimer(() => { try { press(c.n, c) } catch (e) { console.warn('[inact] cue', c.n, e) } }, c.at * 1000))
-  return () => { for (const t of timers) clearTimer(t) }
+export function scheduleCues (entry, press, { setTimer = setTimeout, clearTimer = clearTimeout, setBeatTimer = null, clearBeatTimer = null, bpm = 0 } = {}) {
+  const timers = (entry && entry.cues ? entry.cues : []).map(c => {
+    const fn = () => { try { press(c.n, c) } catch (e) { console.warn('[inact] cue', c.n, e) } }
+    return c.unit === BEATS && setBeatTimer ? { beat: setBeatTimer(fn, c.at) } : { t: setTimer(fn, inSeconds(c.at, c.unit, bpm) * 1000) }
+  })
+  return () => { for (const t of timers) { if ('beat' in t) { if (clearBeatTimer) clearBeatTimer(t.beat) } else clearTimer(t.t) } }
 }

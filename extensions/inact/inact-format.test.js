@@ -82,3 +82,47 @@ test('an fx line says how a sketch arrives, and comes back as written', async ()
   assert.equal(readFx('// @fx iris'), null)
   assert.deepEqual(parseInAct('//@ fx iris\n//@ fx dissolve 3\nosc().out()')[0].fx, { name: 'dissolve', dur: 3 })   // the last one
 })
+
+test('a time may be in beats: a b after the number, on a header, a cue and an fx line', async () => {
+  const { readFx, readLength, lengthWord, inSeconds } = await import('./inact-format.js')
+  const text = '//+ 16b key\n//@ fx dissolve 2b\n//@ cue 1 at 4b\n//@ cue 2 at 1.5\nosc(1).out()\n\n\n\n//+ 8\n//@ fx wipe 2bars soft\nosc(2).out()\n\n\n\n//+ 2.5b\nosc(3).out()\n'
+  const a = parseInAct(text)
+  assert.deepEqual(a.map(p => [p.dur, p.unit]), [[16, 'b'], [8, undefined], [2.5, 'b']])
+  assert.deepEqual(a[0].fx, { name: 'dissolve', dur: 2, unit: 'b' })
+  assert.deepEqual(a[0].cues, [{ n: 2, at: 1.5 }, { n: 1, at: 4, unit: 'b' }])
+  assert.ok(!('unit' in a[1]), 'seconds have no unit at all')
+  assert.deepEqual(a[1].fx, { name: 'wipe', args: '2bars soft' }, 'only a bare b is beats: anything else is the words after')
+  assert.deepEqual(parseInAct(writeInAct(a)), a)
+  assert.match(writeInAct(a), /^\/\/\+ 16b key 0\n\/\/@ fx dissolve 2b\n\/\/@ cue 2 at 1.5\n\/\/@ cue 1 at 4b\n/)
+  assert.deepEqual(readFx('//@ fx iris 0.5b from=left'), { name: 'iris', dur: 0.5, unit: 'b', args: 'from=left' })
+  assert.deepEqual([readLength('16b'), readLength(' 2.5 '), readLength('4 b'), readLength('b'), readLength('1.2.0'), readLength('')], [{ v: 16, unit: 'b' }, { v: 2.5 }, { v: 4, unit: 'b' }, null, null, null])
+  assert.deepEqual([lengthWord(16, 'b'), lengthWord(2.50004), inSeconds(8, 'b', 120), inSeconds(8, undefined, 120), inSeconds(2, 'b', 0)], ['16b', '2.5', 4, 8, 1])
+  assert.equal(parseInAct('//+ 0b\nosc().out()')[0].unit, undefined, 'no beats of nothing: the default time')
+})
+
+test('a cue in beats goes to the host\'s beat timer, or is seconds at a tempo when there is none', () => {
+  const secs = []; const beats = []; const off = []
+  const entry = { cues: [{ n: 1, at: 2 }, { n: 2, at: 4, unit: 'b' }] }
+  const stop = scheduleCues(entry, () => {}, { setTimer: (fn, ms) => { secs.push(ms); return 's' }, clearTimer: t => off.push(t), setBeatTimer: (fn, b) => { beats.push(b); return 'b' }, clearBeatTimer: t => off.push(t) })
+  assert.deepEqual([secs, beats], [[2000], [4]])
+  stop(); assert.deepEqual(off, ['s', 'b'])
+  const plain = []
+  scheduleCues(entry, () => {}, { setTimer: (fn, ms) => { plain.push(ms); return 0 }, clearTimer: () => {}, bpm: 60 })
+  assert.deepEqual(plain, [2000, 4000])
+})
+
+test('an entry\'s times to beats at a tempo and back', async () => {
+  const { entryInBeats, entryInSeconds } = await import('./inact-format.js')
+  const ent = { dur: 7.9, mark: false, key: true, sketch: 'osc().out()', cues: [{ n: 1, at: 1.02 }, { n: 2, at: 3, unit: 'b' }], fx: { name: 'dissolve', dur: 0.5 } }
+  const b = entryInBeats(ent, 120)
+  assert.deepEqual([b.dur, b.unit, b.cues, b.fx], [16, 'b', [{ n: 1, at: 2, unit: 'b' }, { n: 2, at: 3, unit: 'b' }], { name: 'dissolve', dur: 1, unit: 'b' }])
+  assert.equal(ent.unit, undefined, 'the entry given is left alone')
+  assert.equal(entryInBeats(b, 120), b, 'nothing to change: the same entry')
+  assert.equal(entryInBeats({ dur: 0.1, sketch: 'x', cues: [] }, 60).dur, 1, 'never less than a beat')
+  const rest = { dur: 0, sketch: 'x', cues: [] }
+  assert.equal(entryInBeats(rest, 120), rest, 'the default time is not a number of beats')
+  const s = entryInSeconds(b, 120)
+  assert.deepEqual(s, { dur: 8, mark: false, key: true, sketch: 'osc().out()', cues: [{ n: 1, at: 1 }, { n: 2, at: 1.5 }], fx: { name: 'dissolve', dur: 0.5 } })
+  assert.equal(entryInSeconds(s, 120), s)
+  assert.equal(entryInBeats(ent, 0), ent, 'no tempo, no change')
+})

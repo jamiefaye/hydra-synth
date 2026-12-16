@@ -40,6 +40,9 @@
     "./extensions/inact/inact-format.js": {
       "import": "./extensions/inact/inact-format.js"
     },
+    "./extensions/inact/inact-beats.js": {
+      "import": "./extensions/inact/inact-beats.js"
+    },
     "./extensions/play": {
       "import": "./extensions/play/play.js"
     },
