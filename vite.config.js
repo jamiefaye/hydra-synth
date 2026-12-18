@@ -29,7 +29,11 @@ export default defineConfig({
   },
   // the timeline of time series strips (~/hydrastuff/strips): its own folder beside this one, no package install.
   // dev/herder.html edits gesture macros on it.
-  resolve: { alias: { strips: path.resolve(__dirname, '../strips/src/index.js') } },
+  resolve: { alias: {
+    strips: path.resolve(__dirname, '../strips/src/index.js'),
+    // CaptAgent's capture engine (~/audio/captagent): the Herder page records its own canvas with it (TAKE)
+    captagent: path.resolve(__dirname, '../../audio/captagent/lib'),
+  } },
   server: {
     fs: { allow: ['..'] },
     https,

@@ -40,6 +40,7 @@
           <option value="sketch">sketch (e, seed 2)</option>
         </select> <select id="cam2" title="seed 2's camera" style="display:none"></select></span>
         <a href="manual.html" target="_blank" style="color:#9cf">manual</a>
+        <button id="take" style="display:none; color:#f66" title="Record a take with CaptAgent: this canvas, and LJam's sound if it is open on this site. Again to stop; review it at /captagent/">&#9679; TAKE</button>
         <span id="headtext">loading</span>
       </div>
       <div id="editor">
@@ -80,6 +81,30 @@
       const { gestureTracks, tracksGesture } = await import('../src/lib/gesture-tracks.js')
       const hydra = await createHydra({ canvas, width: W, height: H, detectAudio: false, makeGlobal: true, numOutputs: 5, filter: 'linear', float: q.get('float') !== '0', useWGSL: mode === 'gpu' })
       window.__hydra = hydra
+
+      // ---- CaptAgent's studio way in (~/audio/captagent/lib/studio.js): this canvas is a source. TAKE here,
+      // in LJam or in HyGround starts and stops a take in every app open on the site; each records its own
+      // output in its own window, and CaptAgent (/captagent/) plays the picture with LJam's sound.
+      import('captagent/studio.js').then(({ hostStudio }) => {
+        if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) return
+        const takeBtn = document.getElementById('take')
+        const clock = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
+        const host = hostStudio({
+          app: 'herder',
+          label: 'Herder',
+          getStream: () => canvas.captureStream(30),
+          release: (stream) => { if (stream) for (const t of stream.getTracks()) t.stop() },
+          // about a tenth of a bit a pixel a frame: 6 Mbit/s at 1080p, 25 at 4K
+          capture: { videoBitsPerSecond: Math.round(Math.min(40e6, Math.max(6e6, W * H * 30 * 0.1))) },
+          onState: (s) => {
+            takeBtn.textContent = s.recording ? '\u25A0 TAKE ' + clock(s.seconds) : '\u25CF TAKE'
+            takeBtn.style.color = s.recording ? '#fff' : '#f66'; takeBtn.style.background = s.recording ? '#c22' : ''
+            if (s.error) takeBtn.title = 'CaptAgent: ' + s.error
+          },
+        })
+        takeBtn.style.display = ''
+        takeBtn.onclick = () => { if (host.state.recording) host.stop(); else host.start() }
+      }).catch((e) => console.warn('CaptAgent source:', e))
       if (hydra._vertexResizeObserver) { hydra._vertexResizeObserver.disconnect(); delete hydra._vertexResizeObserver }   // the window may change; the loops do not
       // frames per second, from the page's own animation frames
       let fps = 0; { let n = 0, t0 = performance.now(); const count = (t) => { n++; if (t - t0 >= 1000) { fps = Math.round(n * 1000 / (t - t0)); n = 0; t0 = t } requestAnimationFrame(count) }; requestAnimationFrame(count) }

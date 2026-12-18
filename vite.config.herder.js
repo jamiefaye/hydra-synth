@@ -21,6 +21,10 @@ export default defineConfig({
     }
   },
   // the timeline the macro manager edits gestures on (~/hydrastuff/strips, a folder beside this one)
-  resolve: { alias: { strips: path.resolve(__dirname, '../strips/src/index.js') } },
+  resolve: { alias: {
+    strips: path.resolve(__dirname, '../strips/src/index.js'),
+    // CaptAgent's capture engine (~/audio/captagent): the Herder page records its own canvas with it (TAKE)
+    captagent: path.resolve(__dirname, '../../audio/captagent/lib'),
+  } },
   define: { 'global': '{}', __HERDER_BUILD__: JSON.stringify(build) }
 })
